@@ -37,6 +37,10 @@ import android.widget.TextView;
 import android.widget.Toast;
 import android.widget.VideoView;
 
+import androidx.recyclerview.widget.GridLayoutManager;
+import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
+
 import com.matrix.prismal.PrismalFrameLayout;
 import com.matrix.prismal.PrismalLiquidGlass;
 import com.matrix.prismal.PrismalTabBar;
@@ -71,6 +75,12 @@ import java.util.regex.Pattern;
 
 public class MainActivity extends Activity {
     static final String DEFAULT_BASE = "https://huxiao-speedtest.go.altare.global/";
+    // 网盘管理页路径：服务端根路径现为「临时上传」页，网盘本体（密码页/文件列表）在 ?admin=1。
+    // 页面 HTML（登录检测、文件列表解析）必须请求管理页；下载/分享/分块等功能接口仍走根入口。
+    String pageUrl() {
+        String b = base();
+        return b.contains("?") ? b : b + "?admin=1";
+    }
     String base() {
         String b = prefs.getString("serverUrl", DEFAULT_BASE);
         return b.endsWith("/") ? b : b + "/";
@@ -93,6 +103,11 @@ public class MainActivity extends Activity {
     final List<Task> tasks = new ArrayList<>();
 
     LinearLayout root, listBox, settingsBox, transferBox, batchBar, categoryRow;
+    RecyclerView listView;
+    ScrollView contentScroll;
+    LinearLayout contentInner;
+    FileAdapter fileAdapter;
+    final List<Object> listRows = new ArrayList<>(); // String=date header, Item=file card
     FrameLayout bottomNav;
     View navPill;
     LinearLayout navRow;
@@ -102,12 +117,9 @@ public class MainActivity extends Activity {
     Button[] navBtns = new Button[4];
     View capCard, catScrollV, actionsRow, batchScrollV;
     ImageView[] navIcons = new ImageView[4];
-    View fab, stickyBar;
+    View fab;
     PrismalTabBar tabBar;
     boolean tabSyncing = false;
-    LinearLayout stickyInner;
-    ScrollView mainScroll;
-    boolean stickyShown = false;
     TextView[] navLabelsTv = new TextView[4];
     EditText searchField;
 
@@ -258,31 +270,20 @@ public class MainActivity extends Activity {
     LinearLayout.LayoutParams lp(int w, int h) { return new LinearLayout.LayoutParams(w, h); }
 
     void buildUi() {
-        ScrollView scroll = new ScrollView(this) {
-            float downY; boolean pulling;
-            @Override public boolean onTouchEvent(android.view.MotionEvent e) {
-                if (e.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) {
-                    downY = e.getY(); pulling = getScrollY() == 0;
-                } else if (e.getActionMasked() == android.view.MotionEvent.ACTION_UP && pulling) {
-                    if (e.getY() - downY > dp(90) && getScrollY() == 0) { toast("刷新中…"); refresh(); }
-                    pulling = false;
-                }
-                return super.onTouchEvent(e);
-            }
-        };
-        mainScroll = scroll;
+        // 固定页面：整体不随内容滚动，只有文件列表 RecyclerView 可滑动
+        FrameLayout pageRoot = new FrameLayout(this);
+        pageRoot.setBackground(meshBg());
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        pageRoot.addView(page, new FrameLayout.LayoutParams(-1, -1));
         final Runnable refreshNavGlass = () -> {
             if (tabBar != null) try { tabBar.updateBackground(); } catch (Throwable ignored) {}
         };
-        scroll.getViewTreeObserver().addOnScrollChangedListener(() -> {
-            scroll.removeCallbacks(refreshNavGlass);
-            scroll.postDelayed(refreshNavGlass, 80);
-        });
-        scroll.setBackground(meshBg());
+        // ---- 固定顶部栏 ----
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(16), dp(28), dp(16), dp(110));
-        scroll.addView(root);
+        root.setPadding(dp(16), dp(28), dp(16), dp(4));
+        page.addView(root, new LinearLayout.LayoutParams(-1, -2));
 
         title = tv("虎啸网盘", 30, cText(), true);
         root.addView(title);
@@ -329,7 +330,11 @@ public class MainActivity extends Activity {
         capacityBar.setProgressTintList(android.content.res.ColorStateList.valueOf(0xFF29C9FF));
         capacityBar.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(0x887FA8FF));
         capCol.addView(capacityBar, cbLp);
-        capCard = glassWrap(cap, 26);
+        // 修复：PrismalFrameLayout 在固定布局（AT_MOST 测量）下不遵守 WRAP_CONTENT，
+        // 会撑满整个可用高度，把 RecyclerView(weight=1) 压成 0 高 → 首页列表空白。
+        // 容量卡改用视觉几乎一致的渐变玻璃底，不再走 Prismal。
+        cap.setBackground(glassBg(26));
+        capCard = cap;
         root.addView(capCard);
 
         // search
@@ -422,25 +427,47 @@ public class MainActivity extends Activity {
         progress.setMax(100); progress.setVisibility(View.GONE);
         root.addView(progress);
 
-        listBox = new LinearLayout(this);
-        listBox.setOrientation(LinearLayout.VERTICAL);
-        listBox.setPadding(0, dp(8), 0, 0);
-        root.addView(listBox);
+        listBox = null; // 文件列表已改为 RecyclerView（见下方 content 区）
+        // ---- 可滚动内容区：仅此区域滑动 ----
+        LinearLayout contentOuter = new LinearLayout(this);
+        contentOuter.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams coLp = new LinearLayout.LayoutParams(-1, 0, 1f);
+        coLp.leftMargin = dp(16); coLp.rightMargin = dp(16); coLp.topMargin = dp(4);
+        page.addView(contentOuter, coLp);
+
+        listView = new RecyclerView(this);
+        listView.setVerticalScrollBarEnabled(true);
+        listView.setOverScrollMode(View.OVER_SCROLL_ALWAYS);
+        listView.setClipToPadding(false);
+        listView.setPadding(0, dp(4), 0, dp(110));
+        contentOuter.addView(listView, new LinearLayout.LayoutParams(-1, -1));
+
+        contentScroll = new ScrollView(this);
+        contentScroll.setVerticalScrollBarEnabled(true);
+        contentInner = new LinearLayout(this);
+        contentInner.setOrientation(LinearLayout.VERTICAL);
+        contentScroll.addView(contentInner, new LinearLayout.LayoutParams(-1, -2));
+        contentScroll.setVisibility(View.GONE);
+        contentOuter.addView(contentScroll, new LinearLayout.LayoutParams(-1, -1));
+
         transferBox = new LinearLayout(this);
         transferBox.setOrientation(LinearLayout.VERTICAL);
         transferBox.setVisibility(View.GONE);
-        root.addView(transferBox);
+        contentInner.addView(transferBox);
         settingsBox = new LinearLayout(this);
         settingsBox.setOrientation(LinearLayout.VERTICAL);
         settingsBox.setVisibility(View.GONE);
-        root.addView(settingsBox);
+        contentInner.addView(settingsBox);
         buildSettings();
 
-        FrameLayout frame = new FrameLayout(this);
-        frame.addView(scroll);
+        // 文件列表 RecyclerView 装配
+        fileAdapter = new FileAdapter();
+        listView.setAdapter(fileAdapter);
+        listView.setLayoutManager(new LinearLayoutManager(this));
+        setupPullToRefresh();
+
+        FrameLayout frame = pageRoot;
         bottomNav = new FrameLayout(this);
-        PrismalFrameLayout navGlass = null;
-        try { navGlass = new PrismalFrameLayout(this); } catch (Throwable ignored) {}
         navRow = new LinearLayout(this);
         navRow.setOrientation(LinearLayout.HORIZONTAL);
         navRow.setGravity(Gravity.CENTER);
@@ -527,21 +554,8 @@ public class MainActivity extends Activity {
         }
         if (tabBar != null) {
             // tab bar in use; skip fallback capsule
-        } else if (navGlass != null) {
-            try {
-                navGlass.addView(navInner);
-                PrismalLiquidGlass.applyBase(navGlass);
-                navGlass.setCornerRadius(dp(999));
-                navGlass.setBlurRadius(4f);
-                final PrismalFrameLayout g = navGlass;
-                g.post(() -> { try { g.updateBackground(); } catch (Throwable ignored) {} });
-                bottomNav.addView(navGlass);
-            } catch (Throwable e) {
-                if (navInner.getParent() != null) ((ViewGroup) navInner.getParent()).removeView(navInner);
-                bottomNav.setBackground(round(dark ? 0x26FFFFFF : 0x73FFFFFF, 999));
-                bottomNav.addView(navInner);
-            }
         } else {
+            // fallback：纯背景胶囊（不再用 PrismalFrameLayout，规避其高度测量问题）
             bottomNav.setBackground(round(dark ? 0x26FFFFFF : 0x73FFFFFF, 999));
             bottomNav.addView(navInner);
         }
@@ -613,42 +627,8 @@ public class MainActivity extends Activity {
         fabLp.gravity = Gravity.BOTTOM | Gravity.END;
         fabLp.rightMargin = dp(20); fabLp.bottomMargin = dp(132);
         frame.addView(fab, fabLp);
-        // sticky search+chips bar (views moved here when scrolled)
-        stickyInner = new LinearLayout(this);
-        stickyInner.setOrientation(LinearLayout.VERTICAL);
-        stickyInner.setPadding(dp(16), dp(8), dp(16), dp(8));
-        stickyInner.setBackground(glassBg(0));
-        stickyBar = glassWrap(stickyInner, 0);
-        stickyBar.setVisibility(View.GONE);
-        FrameLayout.LayoutParams stLp = new FrameLayout.LayoutParams(-1, -2);
-        stLp.gravity = Gravity.TOP;
-        frame.addView(stickyBar, stLp);
         setContentView(frame);
-        scroll.setOnScrollChangeListener((v, x, y, ox, oy) -> {
-            float t = Math.min(1f, y / (float) dp(90));
-            title.setTextSize(30 - 10 * t);
-            subtitle.setAlpha(1 - t);
-            boolean shouldStick = pageMode == 0 && y > dp(210);
-            if (shouldStick != stickyShown) {
-                stickyShown = shouldStick;
-                if (shouldStick) {
-                    ((ViewGroup) searchField.getParent()).removeView(searchField);
-                    ((ViewGroup) catScrollV.getParent()).removeView(catScrollV);
-                    stickyInner.addView(searchField);
-                    LinearLayout.LayoutParams cLp2 = lp(-1, -2); cLp2.topMargin = dp(8);
-                    stickyInner.addView(catScrollV, cLp2);
-                    stickyBar.setVisibility(View.VISIBLE);
-                } else {
-                    stickyInner.removeView(searchField);
-                    stickyInner.removeView(catScrollV);
-                    root.addView(searchField, 3);
-                    LinearLayout.LayoutParams catLp2 = lp(-1, -2); catLp2.topMargin = dp(12);
-                    root.addView(catScrollV, 4, catLp2);
-                    stickyBar.setVisibility(View.GONE);
-                }
-            }
-        });
-        scroll.setOnApplyWindowInsetsListener((v, insets) -> {
+        pageRoot.setOnApplyWindowInsetsListener((v, insets) -> {
             int top, bottom;
             if (android.os.Build.VERSION.SDK_INT >= 30) {
                 android.graphics.Insets bars = insets.getInsets(android.view.WindowInsets.Type.systemBars());
@@ -657,17 +637,50 @@ public class MainActivity extends Activity {
                 top = insets.getSystemWindowInsetTop();
                 bottom = insets.getSystemWindowInsetBottom();
             }
-            root.setPadding(dp(16), top + dp(16), dp(16), bottom + dp(128));
+            root.setPadding(dp(16), top + dp(16), dp(16), dp(4));
+            coLp.bottomMargin = bottom + dp(110);
+            contentOuter.setLayoutParams(coLp);
             FrameLayout.LayoutParams f2 = (FrameLayout.LayoutParams) bottomNav.getLayoutParams();
             f2.bottomMargin = bottom + dp(14);
             bottomNav.setLayoutParams(f2);
-            if (stickyInner != null) stickyInner.setPadding(dp(16), top + dp(8), dp(16), dp(8));
             if (fab != null) {
                 FrameLayout.LayoutParams f3 = (FrameLayout.LayoutParams) fab.getLayoutParams();
                 f3.bottomMargin = bottom + dp(124);
                 fab.setLayoutParams(f3);
             }
             return insets;
+        });
+    }
+
+    // RecyclerView 下拉刷新：列表在顶部且向下拖动超过阈值时触发 refresh()
+    void setupPullToRefresh() {
+        final float[] downY = {Float.MIN_VALUE};
+        final boolean[] triggered = {false};
+        android.view.GestureDetector gd = new android.view.GestureDetector(this,
+            new android.view.GestureDetector.SimpleOnGestureListener() {
+                @Override public boolean onDown(android.view.MotionEvent e) {
+                    downY[0] = e.getY(); triggered[0] = false;
+                    return false;
+                }
+                @Override public boolean onScroll(android.view.MotionEvent e1, android.view.MotionEvent e2,
+                                                  float dx, float dy) {
+                    if (e1 != null && !triggered[0] && dy > 0 && Math.abs(dx) < dp(60)
+                        && !listView.canScrollVertically(-1)
+                        && e2.getY() - e1.getY() > dp(90)) {
+                        triggered[0] = true;
+                        toast("刷新中…");
+                        refresh();
+                    }
+                    return false;
+                }
+            });
+        listView.addOnItemTouchListener(new RecyclerView.OnItemTouchListener() {
+            @Override public boolean onInterceptTouchEvent(RecyclerView rv, android.view.MotionEvent e) {
+                gd.onTouchEvent(e);
+                return false;
+            }
+            @Override public void onTouchEvent(RecyclerView rv, android.view.MotionEvent e) {}
+            @Override public void onRequestDisallowInterceptTouchEvent(boolean b) {}
         });
     }
 
@@ -691,16 +704,13 @@ public class MainActivity extends Activity {
         title.setVisibility(mode == 3 ? View.GONE : View.VISIBLE);
         subtitle.setVisibility(mode == 0 ? View.VISIBLE : View.GONE);
         if (capCard != null) capCard.setVisibility(mode == 0 ? View.VISIBLE : View.GONE);
-        if (!stickyShown) {
-            searchField.setVisibility(mode == 0 ? View.VISIBLE : View.GONE);
-            if (catScrollV != null) catScrollV.setVisibility(mode == 0 ? View.VISIBLE : View.GONE);
-        }
-        if (stickyBar != null && mode != 0) stickyBar.setVisibility(View.GONE);
+        searchField.setVisibility(mode == 0 ? View.VISIBLE : View.GONE);
+        if (catScrollV != null) catScrollV.setVisibility(mode == 0 ? View.VISIBLE : View.GONE);
         if (batchScrollV != null && mode != 0 && mode != 1) batchScrollV.setVisibility(View.GONE);
         status.setVisibility(mode == 0 || mode == 1 ? View.VISIBLE : View.GONE);
         if (mode != 0 && mode != 1) progress.setVisibility(View.GONE);
         if (fab != null) fab.setVisibility(mode == 0 ? View.VISIBLE : View.GONE);
-        if (mainScroll != null) mainScroll.scrollTo(0, 0);
+        if (listView != null) listView.scrollToPosition(0);
         if (tabBar != null && tabBar.getSelectedTab() != mode) {
             tabSyncing = true;
             try { tabBar.setSelectedTab(mode, true); } catch (Throwable ignored) {}
@@ -712,7 +722,9 @@ public class MainActivity extends Activity {
                 .setInterpolator(new android.view.animation.OvershootInterpolator(0.9f))
                 .start();
         }
-        listBox.setVisibility(mode == 0 || mode == 1 ? View.VISIBLE : View.GONE);
+        boolean listPage = mode == 0 || mode == 1;
+        if (listView != null) listView.setVisibility(listPage ? View.VISIBLE : View.GONE);
+        if (contentScroll != null) contentScroll.setVisibility(listPage ? View.GONE : View.VISIBLE);
         transferBox.setVisibility(mode == 2 ? View.VISIBLE : View.GONE);
         settingsBox.setVisibility(mode == 3 ? View.VISIBLE : View.GONE);
         if (mode == 2) renderTransfers();
@@ -791,7 +803,7 @@ public class MainActivity extends Activity {
                 List<String> cookies = c.getHeaderFields().get("Set-Cookie");
                 if (cookies != null) for (String s : cookies)
                     if (s.startsWith("PHPSESSID=")) cookie = s.split(";")[0];
-                String html = get(base());
+                String html = get(pageUrl());
                 if (html.contains("私有网盘，请输入密码")) {
                     prefs.edit().remove("password").apply();
                     runOnUiThread(this::showLogin); toast("密码错误"); return;
@@ -810,7 +822,7 @@ public class MainActivity extends Activity {
         setStatus("加载中…");
         io.execute(() -> {
             try {
-                String html = get(base());
+                String html = get(pageUrl());
                 if (html.contains("私有网盘，请输入密码")) {
                     cookie = ""; prefs.edit().remove("cookie").apply();
                     String saved = prefs.getString("password", "");
@@ -818,17 +830,7 @@ public class MainActivity extends Activity {
                     else runOnUiThread(this::showLogin);
                     return;
                 }
-                List<Item> items = new ArrayList<>();
-                Matcher m = Pattern.compile(
-                    "<td><a href=\"\\?dl=([^\"]+)\">.*?</a></td>\\s*<td>([^<]+)</td><td>([^<]+)</td>(.*?)</tr>",
-                    Pattern.DOTALL).matcher(html);
-                while (m.find()) {
-                    Item it = new Item();
-                    it.name = URLDecoder.decode(m.group(1), "UTF-8");
-                    it.sizeStr = m.group(2); it.timeStr = m.group(3);
-                    it.shared = m.group(4).contains("share_del");
-                    items.add(it);
-                }
+                List<Item> items = parseFileList(html);
                 String used = "";
                 Matcher um = Pattern.compile("已用 ([^·]+)·").matcher(html);
                 if (um.find()) used = um.group(1).trim();
@@ -842,6 +844,22 @@ public class MainActivity extends Activity {
                 });
             }
         });
+    }
+
+    // 从网盘页面 HTML 解析文件列表（真实响应夹具测试复用此方法）
+    static List<Item> parseFileList(String html) {
+        List<Item> items = new ArrayList<>();
+        Matcher m = Pattern.compile(
+            "<td><a href=\\\"\\?dl=([^\\\"]+)\\\">.*?</a></td>\\s*<td>([^<]+)</td><td>([^<]+)</td>(.*?)</tr>",
+            Pattern.DOTALL).matcher(html);
+        while (m.find()) {
+            Item it = new Item();
+            try { it.name = URLDecoder.decode(m.group(1), "UTF-8"); } catch (Exception e) { it.name = m.group(1); }
+            it.sizeStr = m.group(2); it.timeStr = m.group(3);
+            it.shared = m.group(4).contains("share_del");
+            items.add(it);
+        }
+        return items;
     }
 
     long parseSize(String str) {
@@ -894,79 +912,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    View buildCard(Item it, boolean compact) {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(14), dp(compact ? 8 : 12), dp(6), dp(compact ? 8 : 12));
-        card.setMinimumHeight(dp(compact ? 60 : 72));
-        LinearLayout head = new LinearLayout(this);
-        head.setOrientation(LinearLayout.HORIZONTAL);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        FrameLayout iconBox = new FrameLayout(this);
-        int tint = fileIconColor(it.name);
-        float[] hsv = new float[3];
-        Color.colorToHSV(tint, hsv);
-        hsv[0] = (hsv[0] + 25) % 360; hsv[2] = Math.min(1f, hsv[2] * 1.25f);
-        GradientDrawable iconBg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-            new int[]{Color.HSVToColor(hsv), tint});
-        iconBg.setCornerRadius(dp(14));
-        iconBg.setStroke(Math.max(1, dp(1)), dark ? 0x33FFFFFF : 0x88FFFFFF);
-        iconBox.setBackground(iconBg);
-        ImageView icon = new ImageView(this);
-        icon.setImageDrawable(lineIcon(selected.contains(it.name) ? "check" : fileIconKind(it.name),
-            Color.WHITE));
-        FrameLayout.LayoutParams icLp = new FrameLayout.LayoutParams(dp(26), dp(26));
-        icLp.gravity = Gravity.CENTER;
-        iconBox.addView(icon, icLp);
-        head.addView(iconBox, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        LinearLayout texts = new LinearLayout(this);
-        texts.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, -2, 1);
-        tlp.leftMargin = dp(12);
-        TextView nameTv = tv(middleEllipsis(it.name, 26) + (it.shared ? "  · 已分享" : ""), compact ? 14 : 15, cText(), true);
-        nameTv.setSingleLine(true);
-        nameTv.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
-        texts.addView(nameTv);
-        texts.addView(tv(it.sizeStr + " · " + it.timeStr, 13, cMuted(), false));
-        head.addView(texts, tlp);
-        FrameLayout menu = new FrameLayout(this);
-        ImageView menuIcon = new ImageView(this);
-        menuIcon.setImageDrawable(lineIcon("dots", cMuted()));
-        menuIcon.setContentDescription("更多操作");
-        FrameLayout.LayoutParams miLp = new FrameLayout.LayoutParams(dp(24), dp(24));
-        miLp.gravity = Gravity.CENTER;
-        menu.addView(menuIcon, miLp);
-        menu.setOnClickListener(v -> showFileMenu(it));
-        head.addView(menu, new LinearLayout.LayoutParams(dp(48), dp(48)));
-        card.addView(head);
-        card.setOnClickListener(v -> {
-            if (!selected.isEmpty()) toggleSelect(it);
-            else previewOrDetail(it);
-        });
-        card.setOnLongClickListener(v -> { toggleSelect(it); return true; });
-        PrismalFrameLayout glass = null;
-        // 不用 Prismal 包裹卡片：PrismalTabBar 无法采样背后的其他 Prismal 玻璃
-        if (glass != null) {
-            try {
-                glass.addView(card);
-                PrismalLiquidGlass.applyBase(glass);
-                glass.setCornerRadius(dp(24));
-                glass.setBlurRadius(2.5f);
-                glass.setChromaticAberration(0.35f);
-                glass.setGlassColor(selected.contains(it.name) ? 0x554F6DF5
-                    : (dark ? 0x2E5B7CFF : 0x33FFFFFF));
-                final PrismalFrameLayout g = glass;
-                g.post(() -> { try { g.updateBackground(); } catch (Throwable ignored) {} });
-                return glass;
-            } catch (Throwable e) {
-                if (card.getParent() != null) ((ViewGroup) card.getParent()).removeView(card);
-            }
-        }
-        card.setBackground(selected.contains(it.name)
-            ? round(dark ? 0x802868FF : 0xFFD6DFFF, 24) : glassBg(24));
-        return card;
-    }
-
     void toggleSelect(Item it) {
         if (selected.contains(it.name)) selected.remove(it.name);
         else selected.add(it.name);
@@ -1012,58 +957,167 @@ public class MainActivity extends Activity {
         else if (items.isEmpty())
             setStatus(!searchQuery.isEmpty() ? "没有找到匹配的文件" : "暂无文件，点上传添加");
         else setStatus("");
-        listBox.removeAllViews();
+        buildRows(items);
+        applyListLayoutManager();
+        if (fileAdapter != null) fileAdapter.notifyDataSetChanged();
+    }
+
+    int gridSpan() { return pageMode == 1 ? 3 : (displayMode == 1 ? 2 : 1); }
+
+    void applyListLayoutManager() {
+        if (listView == null) return;
+        final int span = gridSpan();
+        RecyclerView.LayoutManager cur = listView.getLayoutManager();
+        if (span > 1) {
+            if (!(cur instanceof GridLayoutManager) || ((GridLayoutManager) cur).getSpanCount() != span) {
+                GridLayoutManager gm = new GridLayoutManager(this, span);
+                gm.setSpanSizeLookup(new GridLayoutManager.SpanSizeLookup() {
+                    @Override public int getSpanSize(int pos) {
+                        return pos < listRows.size() && listRows.get(pos) instanceof String ? span : 1;
+                    }
+                });
+                listView.setLayoutManager(gm);
+            }
+        } else if (!(cur instanceof LinearLayoutManager)) {
+            listView.setLayoutManager(new LinearLayoutManager(this));
+        }
+    }
+
+    // listRows: String = 图片页日期分组头，Item = 文件卡片
+    void buildRows(List<Item> items) {
+        listRows.clear();
         if (pageMode == 1) {
             String curDate = null;
-            LinearLayout rowBox = null;
-            int col = 0;
             for (Item it : items) {
                 String date = it.timeStr.length() >= 10 ? it.timeStr.substring(0, 10) : it.timeStr;
-                if (!date.equals(curDate)) {
-                    curDate = date; col = 0; rowBox = null;
-                    TextView dh = tv(date, 14, cMuted(), true);
-                    dh.setPadding(dp(4), dp(14), 0, dp(8));
-                    listBox.addView(dh);
-                }
-                if (col == 0) {
-                    rowBox = new LinearLayout(this);
-                    rowBox.setOrientation(LinearLayout.HORIZONTAL);
-                    listBox.addView(rowBox);
-                }
-                View c = buildCard(it, true);
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
-                lp.bottomMargin = dp(10);
-                if (col > 0) lp.leftMargin = dp(10);
-                rowBox.addView(c, lp);
-                col = (col + 1) % 3;
-            }
-        } else if (displayMode == 1) {
-            for (int i = 0; i < items.size(); i += 2) {
-                LinearLayout rowBox = new LinearLayout(this);
-                rowBox.setOrientation(LinearLayout.HORIZONTAL);
-                for (int j = i; j < Math.min(i + 2, items.size()); j++) {
-                    View c = buildCard(items.get(j), true);
-                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
-                    lp.bottomMargin = dp(12);
-                    if (j == i + 1) lp.leftMargin = dp(12);
-                    rowBox.addView(c, lp);
-                }
-                if (i + 1 >= items.size()) {
-                    View spacer = new View(this);
-                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, 1, 1);
-                    lp.leftMargin = dp(12);
-                    rowBox.addView(spacer, lp);
-                }
-                listBox.addView(rowBox);
+                if (!date.equals(curDate)) { curDate = date; listRows.add(date); }
+                listRows.add(it);
             }
         } else {
-            for (Item it : items) {
-                View c = buildCard(it, displayMode == 2);
-                LinearLayout.LayoutParams lp = lp(-1, -2);
-                lp.bottomMargin = dp(displayMode == 2 ? 8 : 12);
-                listBox.addView(c, lp);
-            }
+            for (Item it : items) listRows.add(it);
         }
+    }
+
+    // ---- RecyclerView Adapter / ViewHolder ----
+    class FileAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
+        static final int T_HEADER = 0, T_CARD = 1, T_COMPACT = 2;
+        boolean compact() { return pageMode == 1 || displayMode != 0; }
+        @Override public int getItemCount() { return listRows.size(); }
+        @Override public int getItemViewType(int pos) {
+            if (listRows.get(pos) instanceof String) return T_HEADER;
+            return compact() ? T_COMPACT : T_CARD;
+        }
+        @Override public RecyclerView.ViewHolder onCreateViewHolder(ViewGroup parent, int viewType) {
+            if (viewType == T_HEADER) {
+                TextView h = tv("", 14, cMuted(), true);
+                h.setPadding(dp(4), dp(14), 0, dp(8));
+                return new RecyclerView.ViewHolder(h) {};
+            }
+            View v = createCardView(compact());
+            boolean cmp = compact();
+            RecyclerView.LayoutParams vlp = new RecyclerView.LayoutParams(-1, -2);
+            vlp.bottomMargin = dp(cmp ? 10 : 12);
+            if (viewType == T_COMPACT) { vlp.leftMargin = dp(5); vlp.rightMargin = dp(5); }
+            v.setLayoutParams(vlp);
+            return (CardHolder) v.getTag();
+        }
+        @Override public void onBindViewHolder(RecyclerView.ViewHolder vh, int pos) {
+            Object o = listRows.get(pos);
+            if (vh instanceof CardHolder) bindCard((CardHolder) vh, (Item) o);
+            else ((TextView) vh.itemView).setText((String) o);
+        }
+    }
+
+    class CardHolder extends RecyclerView.ViewHolder {
+        LinearLayout card; FrameLayout iconBox, menu;
+        ImageView icon; TextView nameTv, subTv;
+        CardHolder(View v) { super(v); }
+    }
+
+    View createCardView(boolean compact) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(14), dp(compact ? 8 : 12), dp(6), dp(compact ? 8 : 12));
+        card.setMinimumHeight(dp(compact ? 60 : 72));
+        FrameLayout iconBox = new FrameLayout(this);
+        ImageView icon = new ImageView(this);
+        FrameLayout.LayoutParams icLp = new FrameLayout.LayoutParams(dp(26), dp(26));
+        icLp.gravity = Gravity.CENTER;
+        iconBox.addView(icon, icLp);
+        FrameLayout menu = new FrameLayout(this);
+        ImageView menuIcon = new ImageView(this);
+        menuIcon.setImageDrawable(lineIcon("dots", cMuted()));
+        menuIcon.setContentDescription("更多操作");
+        FrameLayout.LayoutParams miLp = new FrameLayout.LayoutParams(dp(24), dp(24));
+        miLp.gravity = Gravity.CENTER;
+        menu.addView(menuIcon, miLp);
+        TextView nameTv = tv("", compact ? 12 : 15, cText(), true);
+        // 关键修复：名称/大小一律单行 + 中段省略。窄列（网格/图片多列模式）下若不限制行数，
+        // 文本会在极窄宽度里逐字符折行，把卡片高度撑到半屏，列表出现大片空白。
+        nameTv.setSingleLine(true);
+        nameTv.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        TextView subTv = tv("", compact ? 10 : 13, cMuted(), false);
+        subTv.setSingleLine(true);
+        subTv.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        CardHolder h = new CardHolder(card);
+        h.card = card; h.iconBox = iconBox; h.icon = icon;
+        h.nameTv = nameTv; h.subTv = subTv; h.menu = menu;
+        if (compact) {
+            // 紧凑/网格/图片模式：图标+菜单一行，文件名、大小各自整行，避免窄列文字被挤没
+            LinearLayout top = new LinearLayout(this);
+            top.setOrientation(LinearLayout.HORIZONTAL);
+            top.setGravity(Gravity.CENTER_VERTICAL);
+            top.addView(iconBox, new LinearLayout.LayoutParams(dp(34), dp(34)));
+            View spacer = new View(this);
+            top.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1));
+            top.addView(menu, new LinearLayout.LayoutParams(dp(30), dp(30)));
+            card.addView(top, lp(-1, -2));
+            LinearLayout.LayoutParams nLp = lp(-1, -2);
+            nLp.topMargin = dp(4);
+            card.addView(nameTv, nLp);
+            card.addView(subTv, lp(-1, -2));
+        } else {
+            LinearLayout head = new LinearLayout(this);
+            head.setOrientation(LinearLayout.HORIZONTAL);
+            head.setGravity(Gravity.CENTER_VERTICAL);
+            head.addView(iconBox, new LinearLayout.LayoutParams(dp(48), dp(48)));
+            LinearLayout texts = new LinearLayout(this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, -2, 1);
+            tlp.leftMargin = dp(12);
+            texts.addView(nameTv);
+            texts.addView(subTv);
+            head.addView(texts, tlp);
+            head.addView(menu, new LinearLayout.LayoutParams(dp(48), dp(48)));
+            card.addView(head);
+        }
+        h.menu.setOnClickListener(v -> {}); // 占位，真实监听在 bindCard 设置
+        card.setTag(h);
+        return card;
+    }
+
+    void bindCard(CardHolder h, Item it) {
+        h.nameTv.setText(middleEllipsis(it.name, 26) + (it.shared ? "  · 已分享" : ""));
+        h.subTv.setText(it.sizeStr + " · " + it.timeStr);
+        int tint = fileIconColor(it.name);
+        float[] hsv = new float[3];
+        Color.colorToHSV(tint, hsv);
+        hsv[0] = (hsv[0] + 25) % 360; hsv[2] = Math.min(1f, hsv[2] * 1.25f);
+        GradientDrawable iconBg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            new int[]{Color.HSVToColor(hsv), tint});
+        iconBg.setCornerRadius(dp(14));
+        iconBg.setStroke(Math.max(1, dp(1)), dark ? 0x33FFFFFF : 0x88FFFFFF);
+        h.iconBox.setBackground(iconBg);
+        h.icon.setImageDrawable(lineIcon(selected.contains(it.name) ? "check" : fileIconKind(it.name),
+            Color.WHITE));
+        h.card.setBackground(selected.contains(it.name)
+            ? round(dark ? 0x802868FF : 0xFFD6DFFF, 24) : glassBg(24));
+        h.card.setOnClickListener(v -> {
+            if (!selected.isEmpty()) toggleSelect(it);
+            else previewOrDetail(it);
+        });
+        h.card.setOnLongClickListener(v -> { toggleSelect(it); return true; });
+        h.menu.setOnClickListener(v -> showFileMenu(it));
     }
 
     void showFileMenu(Item it) {
@@ -1401,7 +1455,8 @@ public class MainActivity extends Activity {
                 }
                 if (row.getChildCount() > 0) card.addView(row);
                 LinearLayout.LayoutParams clp = lp(-1, -2); clp.topMargin = dp(10);
-                transferBox.addView(glassWrap(card, 24), clp);
+                card.setBackground(glassBg(24));
+                transferBox.addView(card, clp);
             }
         }
     }
@@ -1735,7 +1790,8 @@ public class MainActivity extends Activity {
         capInfo.setPadding(0, dp(8), 0, 0);
         account.addView(capInfo);
         LinearLayout.LayoutParams accLp = lp(-1, -2); accLp.topMargin = dp(16);
-        settingsBox.addView(glassWrap(account, 24), accLp);
+        account.setBackground(glassBg(24));
+        settingsBox.addView(account, accLp);
 
         String[] sortLabels = {"时间：最新优先", "时间：最早优先", "名称：升序",
             "名称：降序", "大小：从大到小", "大小：从小到大"};
@@ -1763,7 +1819,7 @@ public class MainActivity extends Activity {
             prefs.edit().putInt("themeMode", next).apply();
             recreate();
         }));
-        settingsBox.addView(glassWrap(g1, 24));
+        settingsBox.addView(g1);
 
         addSettingGroup("服务器");
         LinearLayout g2 = settingCard();
@@ -1788,7 +1844,7 @@ public class MainActivity extends Activity {
                 startSession();
             }, true);
         }));
-        settingsBox.addView(glassWrap(g2, 24));
+        settingsBox.addView(g2);
 
         addSettingGroup("账号与安全");
         LinearLayout g3 = settingCard();
@@ -1803,7 +1859,7 @@ public class MainActivity extends Activity {
                     toast("已清除");
                     switchPage(0); showLogin();
                 }, "取消", null, true)));
-        settingsBox.addView(glassWrap(g3, 24));
+        settingsBox.addView(g3);
 
         // logout standalone card
         LinearLayout logoutCard = settingCard();
@@ -1818,12 +1874,13 @@ public class MainActivity extends Activity {
                 "退出登录", () -> {
                     cookie = "";
                     prefs.edit().remove("cookie").remove("password").apply();
-                    listBox.removeAllViews();
+                    if (fileAdapter != null) { listRows.clear(); fileAdapter.notifyDataSetChanged(); }
                     switchPage(0); showLogin();
                 }, "取消", null, true));
-        settingsBox.addView(glassWrap(logoutCard, 24), loLp);
+        logoutCard.setBackground(glassBg(24));
+        settingsBox.addView(logoutCard, loLp);
 
-        TextView footer = tv("虎啸网盘 v3.2", 12, cMuted(), false);
+        TextView footer = tv("虎啸网盘 v3.5", 12, cMuted(), false);
         footer.setGravity(Gravity.CENTER);
         footer.setPadding(0, dp(20), 0, dp(40));
         settingsBox.addView(footer);
