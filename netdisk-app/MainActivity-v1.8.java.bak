@@ -1,0 +1,796 @@
+package cc.huxiao.netdisk;
+
+import android.app.Activity;
+import android.app.Dialog;
+import android.view.Window;
+import android.graphics.drawable.ColorDrawable;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.database.Cursor;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Environment;
+import android.provider.OpenableColumns;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import com.matrix.prismal.PrismalFrameLayout;
+import com.matrix.prismal.PrismalLiquidGlass;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public class MainActivity extends Activity {
+    static final String BASE = "https://huxiao-speedtest.go.altare.global/";
+    static final int CHUNK = 5 * 1024 * 1024;
+    final ExecutorService io = Executors.newSingleThreadExecutor();
+    String cookie = "";
+    boolean autoTried = false;
+    int sortMode = 0;
+    int displayMode = 0;
+    int pageMode = 0; // 0全部 1图片
+    Button tabAll, tabImages, tabSettings;
+    LinearLayout settingsBox, bottomNav;
+    Button sortBtnRef, viewBtnRef; // 0列表 1网格 2紧凑 // 0时间新→旧 1时间旧→新 2名称A→Z 3大小大→小
+    java.util.List<Item> lastItems = new ArrayList<>();
+    String lastUsed = "";
+    LinearLayout root, listBox;
+    TextView title, subtitle, status;
+    ProgressBar progress;
+    SharedPreferences prefs;
+
+    static class Item { String name, sizeStr, timeStr; boolean shared; }
+
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
+        } else {
+            getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+        }
+        getWindow().setStatusBarColor(Color.TRANSPARENT);
+        getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        prefs = getSharedPreferences("netdisk", MODE_PRIVATE);
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+            java.io.StringWriter sw = new java.io.StringWriter();
+            e.printStackTrace(new java.io.PrintWriter(sw));
+            getSharedPreferences("netdisk", MODE_PRIVATE).edit()
+                .putString("crash", sw.toString()).commit();
+            System.exit(1);
+        });
+        String crash = prefs.getString("crash", "");
+        if (!crash.isEmpty()) {
+            prefs.edit().remove("crash").apply();
+            buildUi();
+            TextView msg = tv(crash.length() > 1500 ? crash.substring(0, 1500) : crash, 11, 0xFF3D4767, false);
+            ScrollView sv = new ScrollView(this); sv.addView(msg);
+            glassDialog("上次闪退原因（截图发我）", sv, "知道了", () -> { if (cookie.isEmpty()) showLogin(); else refresh(); }, null, null, true);
+            cookie = prefs.getString("cookie", "");
+            return;
+        }
+        cookie = prefs.getString("cookie", "");
+        buildUi();
+        if (!cookie.isEmpty()) refresh();
+        else {
+            String saved = prefs.getString("password", "");
+            if (!saved.isEmpty()) { autoTried = true; login(saved); }
+            else showLogin();
+        }
+    }
+
+    int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+    GradientDrawable round(int color, int radius) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color); g.setCornerRadius(dp(radius)); return g;
+    }
+    Button btn(String text, boolean primary) {
+        Button btn = new Button(this);
+        btn.setText(text); btn.setAllCaps(false); btn.setTextSize(15);
+        btn.setTextColor(primary ? Color.WHITE : 0xFF4F6DF5);
+        btn.setBackground(round(primary ? 0xFF4F6DF5 : 0xFFE3E9FF, 999));
+        btn.setPadding(dp(18), dp(12), dp(18), dp(12));
+        btn.setMinHeight(dp(48));
+        btn.setMinimumHeight(dp(48));
+        btn.setIncludeFontPadding(false);
+        btn.setStateListAnimator(null);
+        btn.setElevation(0);
+        btn.setTranslationZ(0);
+        return btn;
+    }
+    TextView tv(String s, float size, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setText(s); t.setTextSize(size); t.setTextColor(color);
+        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        return t;
+    }
+
+    void buildUi() {
+        ScrollView scroll = new ScrollView(this);
+        GradientDrawable bg = new GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            new int[]{0xFFB9C8FF, 0xFFEEF2FF, 0xFFE3B8FF, 0xFFB8F0E8});
+        scroll.setBackground(bg);
+        root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(20), dp(28), dp(20), dp(40));
+        scroll.addView(root);
+
+        title = tv("虎啸网盘", 30, 0xFF4F6DF5, true);
+        root.addView(title);
+        subtitle = tv("Altare · 私有云盘", 14, 0xFF68738F, false);
+        subtitle.setPadding(0, dp(4), 0, dp(18));
+        root.addView(subtitle);
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        Button upload = btn("上传文件", true);
+        upload.setOnClickListener(v -> pickFile());
+        Button refreshBtn = btn("刷新", false);
+        refreshBtn.setOnClickListener(v -> refresh());
+        Button sortBtn = btn("排序：时间↓", false);
+        sortBtn.setOnClickListener(v -> {
+            sortMode = (sortMode + 1) % 4;
+            String[] labels = {"排序：时间↓", "排序：时间↑", "排序：名称", "排序：大小↓"};
+            sortBtn.setText(labels[sortMode]);
+            if (!lastItems.isEmpty()) render(lastItems, lastUsed);
+        });
+        Button viewBtn = btn("显示：列表", false);
+        viewBtn.setOnClickListener(v -> {
+            displayMode = (displayMode + 1) % 3;
+            String[] labels = {"显示：列表", "显示：网格", "显示：紧凑"};
+            viewBtn.setText(labels[displayMode]);
+            if (!lastItems.isEmpty()) render(lastItems, lastUsed);
+        });
+        Button more = btn("更多", false);
+        more.setOnClickListener(v -> showMore());
+        actions.addView(upload);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.leftMargin = dp(10);
+        actions.addView(refreshBtn, lp);
+        sortBtnRef = sortBtn; viewBtnRef = viewBtn;
+        android.widget.HorizontalScrollView hsv = new android.widget.HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        hsv.addView(actions);
+        root.addView(hsv);
+
+        status = tv("", 13, 0xFF68738F, false);
+        status.setPadding(0, dp(14), 0, dp(6));
+        root.addView(status);
+        progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progress.setMax(100); progress.setVisibility(View.GONE);
+        root.addView(progress);
+
+        listBox = new LinearLayout(this);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        listBox.setPadding(0, dp(10), 0, 0);
+        root.addView(listBox);
+        settingsBox = new LinearLayout(this);
+        settingsBox.setOrientation(LinearLayout.VERTICAL);
+        settingsBox.setVisibility(View.GONE);
+        root.addView(settingsBox);
+        buildSettings();
+        // bottom nav overlay
+        android.widget.FrameLayout frame = new android.widget.FrameLayout(this);
+        frame.addView(scroll);
+        bottomNav = new LinearLayout(this);
+        bottomNav.setOrientation(LinearLayout.HORIZONTAL);
+        bottomNav.setGravity(Gravity.CENTER);
+        GradientDrawable navBg = new GradientDrawable();
+        navBg.setColor(0xE6FFFFFF);
+        navBg.setCornerRadius(dp(28));
+        navBg.setStroke(dp(1), 0x66FFFFFF);
+        bottomNav.setBackground(navBg);
+        bottomNav.setPadding(dp(10), dp(8), dp(10), dp(8));
+        tabAll = btn("📁 全部", true);
+        tabImages = btn("🖼️ 图片", false);
+        tabSettings = btn("⚙️ 设置", false);
+        tabAll.setOnClickListener(v -> switchPage(0));
+        tabImages.setOnClickListener(v -> switchPage(1));
+        tabSettings.setOnClickListener(v -> switchPage(2));
+        bottomNav.addView(tabAll);
+        LinearLayout.LayoutParams navLp = new LinearLayout.LayoutParams(-2, -2);
+        navLp.leftMargin = dp(8);
+        bottomNav.addView(tabImages, navLp);
+        bottomNav.addView(tabSettings, navLp);
+        android.widget.FrameLayout.LayoutParams flp = new android.widget.FrameLayout.LayoutParams(-2, -2);
+        flp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        flp.bottomMargin = dp(18);
+        frame.addView(bottomNav, flp);
+        setContentView(frame);
+        scroll.setOnApplyWindowInsetsListener((v, insets) -> {
+            int top, bottom;
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets bars = insets.getInsets(
+                    android.view.WindowInsets.Type.systemBars());
+                top = bars.top; bottom = bars.bottom;
+            } else {
+                top = insets.getSystemWindowInsetTop();
+                bottom = insets.getSystemWindowInsetBottom();
+            }
+            root.setPadding(dp(20), top + dp(16), dp(20), bottom + dp(96));
+            android.widget.FrameLayout.LayoutParams flp2 =
+                (android.widget.FrameLayout.LayoutParams) bottomNav.getLayoutParams();
+            flp2.bottomMargin = bottom + dp(14);
+            bottomNav.setLayoutParams(flp2);
+            return insets;
+        });
+    }
+
+
+    void switchPage(int mode) {
+        pageMode = mode;
+        Button[] tabs = {tabAll, tabImages, tabSettings};
+        for (int i = 0; i < 3; i++) {
+            if (tabs[i] == null) continue;
+            tabs[i].setBackground(round(mode == i ? 0xFF4F6DF5 : 0xFFE3E9FF, 999));
+            tabs[i].setTextColor(mode == i ? Color.WHITE : 0xFF4F6DF5);
+        }
+        boolean settings = mode == 2;
+        listBox.setVisibility(settings ? View.GONE : View.VISIBLE);
+        settingsBox.setVisibility(settings ? View.VISIBLE : View.GONE);
+        if (!settings && (!lastItems.isEmpty() || !lastUsed.isEmpty())) render(lastItems, lastUsed);
+    }
+    void buildSettings() {
+        settingsBox.removeAllViews();
+        settingsBox.addView(tv("设置", 22, 0xFF17203A, true));
+        String[][] rows = {
+            {"排序方式", "时间 / 名称 / 大小"},
+            {"显示方式", "列表 / 网格 / 紧凑"},
+            {"修改密码", "修改网盘登录密码"},
+            {"退出登录", "清除保存的密码"},
+        };
+        for (int i = 0; i < rows.length; i++) {
+            final int idx = i;
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.HORIZONTAL);
+            card.setGravity(Gravity.CENTER_VERTICAL);
+            card.setBackground(round(0xCCFFFFFF, 22));
+            card.setPadding(dp(18), dp(14), dp(18), dp(14));
+            LinearLayout texts = new LinearLayout(this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            texts.addView(tv(rows[i][0], 16, 0xFF17203A, true));
+            texts.addView(tv(rows[i][1], 13, 0xFF68738F, false));
+            card.addView(texts, new LinearLayout.LayoutParams(0, -2, 1));
+            TextView arrow = tv("›", 22, 0xFF8A94B5, false);
+            card.addView(arrow);
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, -2);
+            clp.topMargin = dp(12);
+            card.setOnClickListener(v -> {
+                if (idx == 0 && sortBtnRef != null) sortBtnRef.performClick();
+                else if (idx == 1 && viewBtnRef != null) viewBtnRef.performClick();
+                else if (idx == 2) showChangePassword();
+                else {
+                    cookie = ""; prefs.edit().remove("cookie").remove("password").apply();
+                    listBox.removeAllViews(); switchPage(0); showLogin();
+                }
+                if (idx < 2) toast(idx == 0 ? sortBtnRef.getText().toString() : viewBtnRef.getText().toString());
+            });
+            settingsBox.addView(card, clp);
+        }
+        TextView info = tv("虎啸网盘 v1.8\n服务器：Altare 波特兰\n" + BASE, 13, 0xFF68738F, false);
+        info.setPadding(dp(6), dp(22), 0, 0);
+        settingsBox.addView(info);
+    }
+    interface DialogAction { void run(); }
+    Dialog glassDialog(String titleText, View content, String positive, DialogAction onPositive,
+                     String negative, DialogAction onNegative, boolean cancelable) {
+        Dialog d = new Dialog(this);
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+            new int[]{0xF2FFFFFF, 0xE6EEF2FF});
+        bg.setCornerRadius(dp(28));
+        bg.setStroke(dp(1), 0x66FFFFFF);
+        card.setBackground(bg);
+        card.setPadding(dp(24), dp(22), dp(24), dp(18));
+        card.addView(tv(titleText, 20, 0xFF17203A, true));
+        if (content != null) {
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, -2);
+            clp.topMargin = dp(14);
+            card.addView(content, clp);
+        }
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.END);
+        row.setPadding(0, dp(18), 0, 0);
+        if (negative != null) {
+            Button nb = btn(negative, false);
+            nb.setOnClickListener(v -> { d.dismiss(); if (onNegative != null) onNegative.run(); });
+            row.addView(nb);
+        }
+        if (positive != null) {
+            Button pb = btn(positive, true);
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-2, -2);
+            plp.leftMargin = dp(10);
+            pb.setOnClickListener(v -> { d.dismiss(); if (onPositive != null) onPositive.run(); });
+            row.addView(pb, plp);
+        }
+        card.addView(row);
+        d.setContentView(card);
+        d.setCancelable(cancelable);
+        if (d.getWindow() != null) {
+            d.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            d.getWindow().setLayout((int) (getResources().getDisplayMetrics().widthPixels * 0.88), -2);
+        }
+        d.show();
+        return d;
+    }
+    EditText styledField(String hint, boolean password) {
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setTextSize(16);
+        e.setTextColor(0xFF17203A);
+        e.setHintTextColor(0xFF8A94B5);
+        e.setBackground(round(0x99FFFFFF, 999));
+        e.setPadding(dp(18), dp(13), dp(18), dp(13));
+        if (password) e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.bottomMargin = dp(10);
+        e.setLayoutParams(lp);
+        return e;
+    }
+
+    void showLogin() {
+        EditText pw = styledField("网盘密码", true);
+        glassDialog("登录 虎啸网盘", pw, "登录", () -> login(pw.getText().toString()), null, null, false);
+    }
+
+    void showMore() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        Button chg = btn("修改密码", false);
+        Button out = btn("退出登录", false);
+        out.setTextColor(0xFFE5484D);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(10);
+        box.addView(chg);
+        box.addView(out, lp);
+        final Dialog[] holder = new Dialog[1];
+        chg.setOnClickListener(v -> { if (holder[0] != null) holder[0].dismiss(); showChangePassword(); });
+        out.setOnClickListener(v -> { if (holder[0] != null) holder[0].dismiss();
+            cookie = ""; prefs.edit().remove("cookie").remove("password").apply(); listBox.removeAllViews(); showLogin(); });
+        holder[0] = glassDialog("更多", box, null, null, "关闭", null, true);
+    }
+
+    void showChangePassword() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        EditText cur = styledField("当前密码", true), nw = styledField("新密码（至少6位）", true), nw2 = styledField("再输入一次", true);
+        box.addView(cur); box.addView(nw); box.addView(nw2);
+        glassDialog("修改密码", box, "确认修改", () -> io.execute(() -> {
+                try {
+                    String body = "chgpass=1&cur=" + enc(cur.getText().toString())
+                        + "&new=" + enc(nw.getText().toString()) + "&new2=" + enc(nw2.getText().toString());
+                    String html = postForm(BASE, body);
+                    toast(html.contains("密码已修改") ? "密码已修改" : "修改失败，请检查输入");
+                } catch (Exception e) { toast("修改失败：" + e.getMessage()); }
+            }), "取消", null, true);
+    }
+    EditText passField(String hint) {
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        return e;
+    }
+
+    void login(String password) {
+        setStatus("登录中…");
+        io.execute(() -> {
+            try {
+                HttpURLConnection c = open(BASE, "POST");
+                c.setInstanceFollowRedirects(false);
+                writeBody(c, "login=1&password=" + enc(password));
+                int code = c.getResponseCode();
+                List<String> cookies = c.getHeaderFields().get("Set-Cookie");
+                if (cookies != null) for (String s : cookies)
+                    if (s.startsWith("PHPSESSID=")) cookie = s.split(";")[0];
+                String html = get(BASE);
+                if (html.contains("私有网盘，请输入密码")) { prefs.edit().remove("password").apply(); runOnUiThread(this::showLogin); toast("密码错误"); return; }
+                prefs.edit().putString("cookie", cookie).putString("password", password).apply();
+                toast("登录成功");
+                refresh();
+            } catch (Exception e) { toast("登录失败：" + e.getMessage()); runOnUiThread(this::showLogin); }
+        });
+    }
+
+    void refresh() {
+        setStatus("加载中…");
+        io.execute(() -> {
+            try {
+                String html = get(BASE);
+                if (html.contains("私有网盘，请输入密码")) {
+                    cookie = ""; prefs.edit().remove("cookie").apply();
+                    String saved = prefs.getString("password", "");
+                    if (!saved.isEmpty() && !autoTried) { autoTried = true; login(saved); }
+                    else runOnUiThread(this::showLogin);
+                    return;
+                }
+                List<Item> items = new ArrayList<>();
+                java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                    "<td><a href=\"\\?dl=([^\"]+)\">.*?</a></td>\\s*<td>([^<]+)</td><td>([^<]+)</td>(.*?)</tr>",
+                    java.util.regex.Pattern.DOTALL).matcher(html);
+                while (m.find()) {
+                    Item it = new Item();
+                    it.name = java.net.URLDecoder.decode(m.group(1), "UTF-8");
+                    it.sizeStr = m.group(2); it.timeStr = m.group(3);
+                    it.shared = m.group(4).contains("share_del");
+                    items.add(it);
+                }
+                String used = "";
+                java.util.regex.Matcher um = java.util.regex.Pattern.compile("已用 ([^·]+)·").matcher(html);
+                if (um.find()) used = um.group(1).trim();
+                String usedF = used;
+                runOnUiThread(() -> render(items, usedF));
+            } catch (Exception e) { setStatus("加载失败：" + e.getMessage()); }
+        });
+    }
+
+    long parseSize(String str) {
+        try {
+            String[] parts = str.trim().split("\\s+");
+            double v = Double.parseDouble(parts[0]);
+            String u = parts.length > 1 ? parts[1] : "B";
+            long mult = u.equals("KB") ? 1024L : u.equals("MB") ? 1024L*1024 : u.equals("GB") ? 1024L*1024*1024 : u.equals("TB") ? 1024L*1024*1024*1024 : 1L;
+            return (long) (v * mult);
+        } catch (Exception e) { return 0; }
+    }
+    boolean isImage(String name) {
+        String n = name.toLowerCase(Locale.US);
+        return n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".png")
+            || n.endsWith(".gif") || n.endsWith(".webp") || n.endsWith(".bmp");
+    }
+    String fileIcon(String name) {
+        String n = name.toLowerCase(Locale.US);
+        if (isImage(n)) return "🖼️";
+        if (n.endsWith(".apk")) return "🤖";
+        if (n.endsWith(".exe") || n.endsWith(".msi")) return "🪟";
+        if (n.endsWith(".zip") || n.endsWith(".rar") || n.endsWith(".7z") || n.endsWith(".tar") || n.endsWith(".gz")) return "🗜️";
+        if (n.endsWith(".mp4") || n.endsWith(".mkv") || n.endsWith(".mov") || n.endsWith(".avi")) return "🎬";
+        if (n.endsWith(".mp3") || n.endsWith(".flac") || n.endsWith(".wav")) return "🎵";
+        if (n.endsWith(".pdf")) return "📕";
+        if (n.endsWith(".doc") || n.endsWith(".docx")) return "📘";
+        if (n.endsWith(".xls") || n.endsWith(".xlsx")) return "📗";
+        if (n.endsWith(".txt") || n.endsWith(".md")) return "📄";
+        if (n.endsWith(".mobileconfig") || n.endsWith(".conf") || n.endsWith(".json")) return "⚙️";
+        return "📦";
+    }
+    View buildCard(Item it, boolean compact) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(16), dp(compact ? 10 : 14), dp(16), dp(compact ? 10 : 14));
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView icon = tv(fileIcon(it.name), compact ? 20 : 26, 0xFF17203A, false);
+        icon.setBackground(round(0xFFE3E9FF, 14));
+        icon.setPadding(dp(8), dp(6), dp(8), dp(6));
+        head.addView(icon);
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, -2, 1);
+        tlp.leftMargin = dp(12);
+        texts.addView(tv(it.name + (it.shared ? "  🔗" : ""), compact ? 14 : 16, 0xFF17203A, true));
+        texts.addView(tv(it.sizeStr + " · " + it.timeStr, 13, 0xFF3D4767, false));
+        head.addView(texts, tlp);
+        card.addView(head);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setPadding(0, dp(compact ? 6 : 10), 0, 0);
+        Button dl = btn("下载", true);
+        dl.setOnClickListener(v -> download(it));
+        row.addView(dl);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.leftMargin = dp(8);
+        if (isImage(it.name)) {
+            Button pv = btn("预览", false);
+            pv.setOnClickListener(v -> preview(it));
+            row.addView(pv, lp);
+        }
+        Button share = btn(it.shared ? "分享链接" : "分享", false);
+        share.setOnClickListener(v -> share(it));
+        row.addView(share, lp);
+        Button del = btn("删除", false);
+        del.setTextColor(0xFFE5484D);
+        del.setOnClickListener(v -> confirmDelete(it));
+        row.addView(del, lp);
+        card.addView(row);
+        if (isImage(it.name)) card.setOnClickListener(v -> preview(it));
+        // liquid glass wrapper with fallback
+        PrismalFrameLayout glass = null;
+        try { glass = new PrismalFrameLayout(this); } catch (Throwable ignored) {}
+        if (glass != null) {
+            try {
+                glass.addView(card);
+                PrismalLiquidGlass.applyBase(glass);
+                glass.setCornerRadius(dp(24));
+                glass.setBlurRadius(3f);
+                final PrismalFrameLayout g = glass;
+                g.post(() -> { try { g.updateBackground(); } catch (Throwable ignored) {} });
+                return glass;
+            } catch (Throwable e) {
+                if (card.getParent() != null) ((ViewGroup) card.getParent()).removeView(card);
+            }
+        }
+        card.setBackground(round(0xCCFFFFFF, 24));
+        return card;
+    }
+    void render(List<Item> itemsIn, String used) {
+        lastItems = itemsIn; lastUsed = used;
+        List<Item> items = new ArrayList<>();
+        for (Item it : itemsIn) if (pageMode == 0 || isImage(it.name)) items.add(it);
+        if (sortMode == 1) java.util.Collections.reverse(items);
+        else if (sortMode == 2) items.sort((a, b) -> a.name.compareToIgnoreCase(b.name));
+        else if (sortMode == 3) items.sort((a, b) -> Long.compare(parseSize(b.sizeStr), parseSize(a.sizeStr)));
+        subtitle.setText("已用 " + used + " · " + itemsIn.size() + " 个文件 · Altare 波特兰");
+        setStatus(items.isEmpty() ? (pageMode == 1 ? "暂无图片文件" : "暂无文件，点上传添加") : "");
+        listBox.removeAllViews();
+        if (displayMode == 1) {
+            for (int i = 0; i < items.size(); i += 2) {
+                LinearLayout rowBox = new LinearLayout(this);
+                rowBox.setOrientation(LinearLayout.HORIZONTAL);
+                for (int j = i; j < Math.min(i + 2, items.size()); j++) {
+                    View c = buildCard(items.get(j), true);
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
+                    lp.bottomMargin = dp(12);
+                    if (j == i + 1) lp.leftMargin = dp(12);
+                    rowBox.addView(c, lp);
+                }
+                if (i + 1 >= items.size()) {
+                    View spacer = new View(this);
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, 1, 1);
+                    lp.leftMargin = dp(12);
+                    rowBox.addView(spacer, lp);
+                }
+                listBox.addView(rowBox);
+            }
+        } else {
+            for (Item it : items) {
+                View c = buildCard(it, displayMode == 2);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+                lp.bottomMargin = dp(displayMode == 2 ? 8 : 12);
+                listBox.addView(c, lp);
+            }
+        }
+    }
+    void preview(Item it) {
+        setStatus("加载预览 " + it.name + "…");
+        io.execute(() -> {
+            try {
+                HttpURLConnection c = open(BASE + "?dl=" + enc(it.name), "GET");
+                java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                try (InputStream in = c.getInputStream()) {
+                    byte[] buf = new byte[65536]; int n;
+                    while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+                }
+                byte[] data = bos.toByteArray();
+                android.graphics.Bitmap bmp = android.graphics.BitmapFactory.decodeByteArray(data, 0, data.length);
+                if (bmp == null) { toast("图片解码失败"); return; }
+                runOnUiThread(() -> {
+                    setStatus("");
+                    android.widget.ImageView iv = new android.widget.ImageView(this);
+                    iv.setImageBitmap(bmp);
+                    iv.setAdjustViewBounds(true);
+                    iv.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+                    glassDialog(it.name, iv, "下载", () -> download(it), "关闭", null, true);
+                });
+            } catch (Exception e) { toast("预览失败：" + e.getMessage()); }
+        });
+    }
+
+    void pickFile() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.setType("*/*");
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        startActivityForResult(i, 1);
+    }
+
+    @Override protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req == 1 && res == RESULT_OK && data != null && data.getData() != null)
+            upload(data.getData());
+    }
+
+    void upload(Uri uri) {
+        io.execute(() -> {
+            try {
+                String name = "file"; long size = -1;
+                try (Cursor cur = getContentResolver().query(uri, null, null, null, null)) {
+                    if (cur != null && cur.moveToFirst()) {
+                        int ni = cur.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                        int si = cur.getColumnIndex(OpenableColumns.SIZE);
+                        if (ni >= 0) name = cur.getString(ni);
+                        if (si >= 0 && !cur.isNull(si)) size = cur.getLong(si);
+                    }
+                }
+                if (size < 0) { toast("无法读取文件大小"); return; }
+                String id = (name + "-" + size).replaceAll("[^a-zA-Z0-9_-]", "_");
+                if (id.length() > 120) id = id.substring(0, 120);
+                int total = (int) Math.max(1, (size + CHUNK - 1) / CHUNK);
+                java.util.Set<Integer> have = new java.util.HashSet<>();
+                try {
+                    JSONObject st = new JSONObject(get(BASE + "?action=status&id=" + enc(id)));
+                    JSONArray h = st.getJSONArray("have");
+                    for (int i = 0; i < h.length(); i++) have.add(h.getInt(i));
+                } catch (Exception ignored) {}
+                showProgress(0);
+                setStatus("上传 " + name + (have.isEmpty() ? "" : "（续传，已传 " + have.size() + "/" + total + " 片）"));
+                try (InputStream in = getContentResolver().openInputStream(uri)) {
+                    byte[] buf = new byte[CHUNK];
+                    for (int i = 0; i < total; i++) {
+                        int read = 0;
+                        while (read < CHUNK) {
+                            int n = in.read(buf, read, CHUNK - read);
+                            if (n < 0) break;
+                            read += n;
+                        }
+                        if (!have.contains(i)) {
+                            boolean ok = false;
+                            for (int t = 0; t < 5 && !ok; t++) {
+                                try { postChunk(id, i, buf, read); ok = true; }
+                                catch (Exception e) { Thread.sleep(2000); }
+                            }
+                            if (!ok) { toast("上传中断，重新选择同一文件可续传"); hideProgress(); return; }
+                        }
+                        showProgress((i + 1) * 100 / total);
+                        setStatus("上传 " + name + "：" + ((i + 1) * 100 / total) + "%");
+                    }
+                }
+                String resp = postForm(BASE + "?action=complete",
+                    "id=" + enc(id) + "&name=" + enc(name) + "&total=" + total);
+                hideProgress();
+                toast(resp.contains("\"ok\"") ? "上传完成" : "合并失败");
+                refresh();
+            } catch (Exception e) { hideProgress(); toast("上传失败：" + e.getMessage()); }
+        });
+    }
+
+    void download(Item it) {
+        setStatus("下载 " + it.name + "…");
+        io.execute(() -> {
+            try {
+                HttpURLConnection c = open(BASE + "?dl=" + enc(it.name), "GET");
+                File dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                File out = new File(dir, it.name);
+                showProgress(0);
+                try (InputStream in = c.getInputStream(); OutputStream os = new FileOutputStream(out)) {
+                    byte[] buf = new byte[65536]; long done = 0; int n;
+                    while ((n = in.read(buf)) > 0) {
+                        os.write(buf, 0, n); done += n;
+                        long total = c.getContentLengthLong(); if (total > 0) showProgress((int) (done * 100 / total));
+                    }
+                }
+                hideProgress();
+                setStatus("已下载到 " + out.getAbsolutePath());
+                toast("下载完成");
+            } catch (Exception e) { hideProgress(); toast("下载失败：" + e.getMessage()); }
+        });
+    }
+
+    void share(Item it) {
+        io.execute(() -> {
+            try {
+                String resp = postForm(BASE, "share_new=" + enc(it.name));
+                String url = new JSONObject(resp).getString("url");
+                runOnUiThread(() -> {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    cm.setPrimaryClip(ClipData.newPlainText("share", url));
+                    TextView msg = tv(url + "\n\n免登录下载。取消分享后链接失效。", 14, 0xFF3D4767, false);
+                    glassDialog("分享链接已复制", msg, "好", null, "取消分享", () -> io.execute(() -> {
+                        try { postForm(BASE, "share_del=" + enc(it.name)); toast("已取消分享"); refresh(); }
+                        catch (Exception e) { toast("失败：" + e.getMessage()); }
+                    }), true);
+                });
+                refresh();
+            } catch (Exception e) { toast("分享失败：" + e.getMessage()); }
+        });
+    }
+
+    void confirmDelete(Item it) {
+        TextView msg = tv("删除「" + it.name + "」？", 15, 0xFF3D4767, false);
+        glassDialog("删除文件", msg, "删除", () -> io.execute(() -> {
+            try { postForm(BASE, "del=" + enc(it.name)); toast("已删除"); refresh(); }
+            catch (Exception e) { toast("删除失败：" + e.getMessage()); }
+        }), "取消", null, true);
+    }
+
+    // ---- HTTP ----
+    HttpURLConnection open(String url, String method) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setRequestMethod(method);
+        c.setConnectTimeout(20000); c.setReadTimeout(120000);
+        if (!cookie.isEmpty()) c.setRequestProperty("Cookie", cookie);
+        return c;
+    }
+    String get(String url) throws Exception {
+        HttpURLConnection c = open(url, "GET");
+        int code = c.getResponseCode();
+        String body = readAll(code >= 400 ? c.getErrorStream() : c.getInputStream());
+        if (code >= 400) throw new Exception(code + " " + body);
+        return body;
+    }
+    String postForm(String url, String body) throws Exception {
+        HttpURLConnection c = open(url, "POST");
+        c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+        writeBody(c, body);
+        int code = c.getResponseCode();
+        String resp = readAll(code >= 400 ? c.getErrorStream() : c.getInputStream());
+        if (code >= 400) throw new Exception(code + " " + resp);
+        return resp;
+    }
+    void postChunk(String id, int index, byte[] data, int len) throws Exception {
+        String boundary = "----NetdiskBoundary" + System.nanoTime();
+        HttpURLConnection c = open(BASE + "?action=chunk", "POST");
+        c.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+        c.setDoOutput(true);
+        try (OutputStream os = c.getOutputStream()) {
+            String head = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"id\"\r\n\r\n" + id + "\r\n"
+                + "--" + boundary + "\r\nContent-Disposition: form-data; name=\"index\"\r\n\r\n" + index + "\r\n"
+                + "--" + boundary + "\r\nContent-Disposition: form-data; name=\"chunk\"; filename=\"chunk\"\r\n"
+                + "Content-Type: application/octet-stream\r\n\r\n";
+            os.write(head.getBytes(StandardCharsets.UTF_8));
+            os.write(data, 0, len);
+            os.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+        }
+        int code = c.getResponseCode();
+        if (code >= 400) throw new Exception("chunk " + code);
+        readAll(c.getInputStream());
+    }
+    void writeBody(HttpURLConnection c, String body) throws Exception {
+        c.setDoOutput(true);
+        try (OutputStream os = c.getOutputStream()) { os.write(body.getBytes(StandardCharsets.UTF_8)); }
+    }
+    String readAll(InputStream in) throws Exception {
+        if (in == null) return "";
+        StringBuilder sb = new StringBuilder();
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
+            String line; while ((line = r.readLine()) != null) sb.append(line);
+        }
+        return sb.toString();
+    }
+    String enc(String s) throws Exception { return URLEncoder.encode(s, "UTF-8"); }
+    String human(long b) {
+        String[] u = {"B", "KB", "MB", "GB", "TB"}; int i = 0; double v = b;
+        while (v >= 1024 && i < 4) { v /= 1024; i++; }
+        return (i == 0 ? String.valueOf(b) : String.format(Locale.US, "%.1f", v)) + " " + u[i];
+    }
+    void setStatus(String s) { runOnUiThread(() -> status.setText(s)); }
+    void showProgress(int p) { runOnUiThread(() -> { progress.setVisibility(View.VISIBLE); progress.setProgress(p); }); }
+    void hideProgress() { runOnUiThread(() -> progress.setVisibility(View.GONE)); }
+    void toast(String s) { runOnUiThread(() -> Toast.makeText(this, s, Toast.LENGTH_LONG).show()); }
+}
