@@ -1,0 +1,98 @@
+name: Release v3.5
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Sync source
+        shell: bash
+        run: |
+          set -euo pipefail
+          unzip -q src35.zip -d /tmp/src35
+          find /tmp/src35 -maxdepth 3 | sort | head -n 200
+          APP_DIR="$(find /tmp/src35 -type d -name netdisk-app -not -path '*/__MACOSX/*' | head -n 1)"
+          test -n "$APP_DIR"
+          ROOT="$(dirname "$APP_DIR")"
+          echo "Source root: $ROOT"
+          for d in netdisk netdisk-app netdisk-ios; do
+            if [ -d "$ROOT/$d" ]; then rm -rf "$d"; cp -a "$ROOT/$d" "$d"; echo "Synced $d"; fi
+          done
+          find netdisk netdisk-app netdisk-ios -name '.DS_Store' -delete 2>/dev/null || true
+          rm -rf netdisk-app/.gradle netdisk-app/app/build netdisk-app/build
+          grep -R -m1 -E 'versionName|versionCode' netdisk-app/app/build.gradle* || true
+      - name: Commit synced source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A netdisk netdisk-app netdisk-ios
+          git reset -q -- 'netdisk-app/local.properties' '*.jks' '*.keystore' '**/*.jks' '**/*.keystore' 2>/dev/null || true
+          if git diff --cached --quiet; then echo "No source changes"; else git commit -m "同步 v3.5 源代码"; git push origin HEAD:main; fi
+          echo "HEAD=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="$(grep -hoE 'compileSdk[^0-9]*[0-9]+' netdisk-app/app/build.gradle* 2>/dev/null | grep -oE '[0-9]+' | head -n 1 || true)"
+          SDK="${SDK:-34}"
+          echo "compileSdk=$SDK"
+          SDKMANAGER="$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}" -path '*cmdline-tools*' -name sdkmanager -type f | head -n 1)"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-$SDK" "build-tools;$SDK.0.0" || "$SDKMANAGER" "platforms;android-$SDK"
+      - name: Build APK
+        shell: bash
+        working-directory: netdisk-app
+        run: |
+          set -euo pipefail
+          rm -f local.properties
+          if [ -f ./gradlew ]; then chmod +x ./gradlew; GRADLE=./gradlew; else GRADLE=gradle; fi
+          "$GRADLE" assembleRelease assembleDebug --stacktrace
+          find app/build/outputs -name '*.apk' -exec ls -lh {} \;
+      - name: Prepare assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          RELEASE_APK="$(find netdisk-app/app/build/outputs/apk/release -name '*.apk' ! -name '*unsigned*' 2>/dev/null | head -n 1)"
+          DEBUG_APK="$(find netdisk-app/app/build/outputs/apk/debug -name '*.apk' 2>/dev/null | head -n 1)"
+          if [ -n "$RELEASE_APK" ]; then APK="$RELEASE_APK"; else APK="$DEBUG_APK"; fi
+          test -n "$APK"
+          echo "Selected APK: $APK"
+          cp "$APK" dist/huxiao-netdisk-v3.5.apk
+          cp src35.zip dist/huxiao-netdisk-v3.5-src.zip
+          cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt && ls -lh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: huxiao-netdisk-v3.5
+          path: dist/*
+      - name: Publish Release v3.5
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' '## 虎啸网盘 v3.5 正式版' '' '- 同步 v3.5 源代码（netdisk / netdisk-app / netdisk-ios）' '- GitHub Actions 云构建 Android APK' '- 附件：APK、源代码 zip、SHA256SUMS.txt' > /tmp/notes.md
+          if gh release view v3.5 > /dev/null 2>&1; then
+            gh release edit v3.5 --title "虎啸网盘 v3.5" --notes-file /tmp/notes.md --draft=false --prerelease=false
+            gh release upload v3.5 dist/* --clobber
+          else
+            gh release create v3.5 dist/* --target "$HEAD" --title "虎啸网盘 v3.5" --notes-file /tmp/notes.md
+          fi
+          gh release view v3.5
