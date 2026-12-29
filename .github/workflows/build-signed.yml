@@ -1,0 +1,93 @@
+name: Build Signed APK (test)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sync source from src35.zip
+        shell: bash
+        run: |
+          set -euo pipefail
+          unzip -q src35.zip -d /tmp/src35
+          APP_DIR="$(find /tmp/src35 -type d -name netdisk-app -not -path '*/__MACOSX/*' | head -n 1)"
+          test -n "$APP_DIR"
+          ROOT="$(dirname "$APP_DIR")"
+          rm -rf netdisk-app
+          cp -a "$ROOT/netdisk-app" netdisk-app
+          rm -rf netdisk-app/.gradle netdisk-app/app/build netdisk-app/build
+          grep -R -m1 -E 'versionName|versionCode' netdisk-app/app/build.gradle* || true
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="$(grep -hoE 'compileSdk[^0-9]*[0-9]+' netdisk-app/app/build.gradle* 2>/dev/null | grep -oE '[0-9]+' | head -n 1 || true)"
+          SDK="${SDK:-34}"
+          SDKMANAGER="$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}" -path '*cmdline-tools*' -name sdkmanager -type f | head -n 1)"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-$SDK" "build-tools;$SDK.0.0" || "$SDKMANAGER" "platforms;android-$SDK"
+      - name: Decode keystore and inject signing config
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_STOREPASSWORD: ${{ secrets.KEYSTORE_STOREPASSWORD }}
+          KEYSTORE_KEYALIAS: ${{ secrets.KEYSTORE_KEYALIAS }}
+          KEYSTORE_KEYPASSWORD: ${{ secrets.KEYSTORE_KEYPASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$KEYSTORE_BASE64"
+          mkdir -p keystore
+          echo "$KEYSTORE_BASE64" | base64 -d > keystore/release.jks
+          ls -l keystore/release.jks
+          cat >> netdisk-app/app/build.gradle <<'GRADLE'
+
+          android {
+              signingConfigs {
+                  release {
+                      storeFile file("$rootDir/../keystore/release.jks")
+                      storePassword System.getenv("KEYSTORE_STOREPASSWORD")
+                      keyAlias System.getenv("KEYSTORE_KEYALIAS")
+                      keyPassword System.getenv("KEYSTORE_KEYPASSWORD")
+                  }
+              }
+              buildTypes {
+                  release { signingConfig signingConfigs.release }
+              }
+          }
+          GRADLE
+      - name: Build signed release APK
+        shell: bash
+        working-directory: netdisk-app
+        env:
+          KEYSTORE_STOREPASSWORD: ${{ secrets.KEYSTORE_STOREPASSWORD }}
+          KEYSTORE_KEYALIAS: ${{ secrets.KEYSTORE_KEYALIAS }}
+          KEYSTORE_KEYPASSWORD: ${{ secrets.KEYSTORE_KEYPASSWORD }}
+        run: |
+          set -euo pipefail
+          rm -f local.properties
+          if [ -f ./gradlew ]; then chmod +x ./gradlew; GRADLE=./gradlew; else GRADLE=gradle; fi
+          "$GRADLE" assembleRelease --stacktrace
+          find app/build/outputs -name '*.apk' -exec ls -lh {} \;
+      - name: Verify signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="$(find netdisk-app/app/build/outputs/apk/release -name '*.apk' ! -name '*unsigned*' | head -n 1)"
+          test -n "$APK"
+          APKSIGNER="$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner -type f | sort | tail -n 1)"
+          "$APKSIGNER" verify --print-certs "$APK" | head -5
+          mkdir -p dist && cp "$APK" dist/huxiao-netdisk-signed.apk && ls -lh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: huxiao-netdisk-signed-apk
+          path: dist/*
