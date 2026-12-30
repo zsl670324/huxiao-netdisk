@@ -174,6 +174,7 @@ public class MainActivity extends Activity {
             return;
         }
         startSession();
+        UpdateManager.check(this, true);
     }
 
     void startSession() {
@@ -1898,6 +1899,12 @@ public class MainActivity extends Activity {
                 }, "取消", null, true));
         logoutCard.setBackground(glassBg(24));
         settingsBox.addView(logoutCard, loLp);
+
+        addSettingGroup("关于");
+        LinearLayout g4 = settingCard();
+        g4.addView(settingRow("gear", "检查更新", "v3.6", null,
+            () -> UpdateManager.check(this, false)));
+        settingsBox.addView(g4);
 
         TextView footer = tv("虎啸网盘 v3.6", 12, cMuted(), false);
         footer.setGravity(Gravity.CENTER);
