@@ -140,6 +140,11 @@ public class MainActivity extends Activity {
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         prefs = getSharedPreferences("netdisk", MODE_PRIVATE);
+        if (android.os.Build.VERSION.SDK_INT >= 33
+            && checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 7);
+        }
         sortMode = prefs.getInt("sortMode", 0);
         displayMode = prefs.getInt("displayMode", 0);
         int theme = prefs.getInt("themeMode", 0);
@@ -1347,6 +1352,8 @@ public class MainActivity extends Activity {
         try {
             if (t.size < 0) throw new Exception("无法读取文件大小");
             t.state = "上传中"; t.failed = false; t.done = false; t.cancelled = false;
+            TransferService.start(this, "正在上传 " + t.name,
+                () -> { t.cancelled = true; t.paused = false; });
             runOnUiThread(this::renderTransfers);
             String id = (t.name + "-" + t.size).replaceAll("[^a-zA-Z0-9_-]", "_");
             if (id.length() > 120) id = id.substring(0, 120);
@@ -1360,7 +1367,9 @@ public class MainActivity extends Activity {
             try (InputStream in = getContentResolver().openInputStream(t.uri)) {
                 byte[] buf = new byte[CHUNK];
                 for (int i = 0; i < total; i++) {
-                    if (t.cancelled) { t.state = "已取消"; runOnUiThread(this::renderTransfers); return; }
+                    if (t.cancelled) { t.state = "已取消";
+                        TransferService.finish(this, "上传已取消", t.name);
+                        runOnUiThread(this::renderTransfers); return; }
                     while (t.paused && !t.cancelled) Thread.sleep(300);
                     int read = 0;
                     while (read < CHUNK) {
@@ -1380,6 +1389,8 @@ public class MainActivity extends Activity {
                     long elapsed = Math.max(1, (System.currentTimeMillis() - start) / 1000);
                     long uploaded = Math.min(t.size, (long) (i + 1) * CHUNK);
                     t.speed = human(uploaded / elapsed) + "/s · " + human(uploaded) + "/" + human(t.size);
+                    TransferService.update(this, "正在上传 " + t.name,
+                        t.percent + "% · " + t.speed, t.percent);
                     runOnUiThread(this::renderTransfers);
                 }
             }
@@ -1387,10 +1398,12 @@ public class MainActivity extends Activity {
                 "id=" + enc(id) + "&name=" + enc(t.name) + "&total=" + total);
             if (!resp.contains("\"ok\"")) throw new Exception("服务器合并失败");
             t.percent = 100; t.state = "上传完成"; t.done = true;
+            TransferService.finish(this, "上传完成", t.name);
             toast(t.name + " 上传完成");
             refresh();
         } catch (Exception e) {
             t.state = "失败：" + e.getMessage(); t.failed = true;
+            TransferService.finish(this, "上传失败", t.name + "：" + e.getMessage());
             toast(t.name + " 上传失败，可在传输页重试");
         }
         runOnUiThread(this::renderTransfers);
@@ -1466,6 +1479,7 @@ public class MainActivity extends Activity {
         Task t = new Task();
         t.name = it.name; t.state = "下载中"; t.isDownload = true;
         tasks.add(0, t);
+        TransferService.start(this, "正在下载 " + it.name, () -> t.cancelled = true);
         io.execute(() -> {
             try {
                 HttpURLConnection c = open(base() + "?dl=" + enc(it.name), "GET");
@@ -1484,20 +1498,25 @@ public class MainActivity extends Activity {
                      OutputStream os = getContentResolver().openOutputStream(uri)) {
                     byte[] buf = new byte[65536]; long done = 0; int n;
                     while ((n = in.read(buf)) > 0) {
+                        if (t.cancelled) throw new Exception("已取消");
                         os.write(buf, 0, n); done += n;
                         if (total > 0) {
                             t.percent = (int) (done * 100 / total);
                             showProgress(t.percent);
+                            TransferService.update(this, "正在下载 " + it.name,
+                                t.percent + "% · " + human(done) + "/" + human(total), t.percent);
                         }
                     }
                 }
                 hideProgress();
                 t.percent = 100; t.state = "下载完成"; t.done = true;
+                TransferService.finish(this, "下载完成", it.name);
                 setStatus("已下载到 下载/虎啸网盘/" + it.name);
                 toast("下载完成，在 下载/虎啸网盘 文件夹");
             } catch (Exception e) {
                 hideProgress();
                 t.state = "下载失败：" + e.getMessage(); t.failed = true;
+                TransferService.finish(this, "下载失败", it.name + "：" + e.getMessage());
                 toast("下载失败：" + e.getMessage());
             }
             runOnUiThread(this::renderTransfers);
@@ -1880,7 +1899,7 @@ public class MainActivity extends Activity {
         logoutCard.setBackground(glassBg(24));
         settingsBox.addView(logoutCard, loLp);
 
-        TextView footer = tv("虎啸网盘 v3.5", 12, cMuted(), false);
+        TextView footer = tv("虎啸网盘 v3.6", 12, cMuted(), false);
         footer.setGravity(Gravity.CENTER);
         footer.setPadding(0, dp(20), 0, dp(40));
         settingsBox.addView(footer);
