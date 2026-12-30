@@ -1,0 +1,94 @@
+name: Release v3.6
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}" -path '*cmdline-tools*' -name sdkmanager -type f | head -n 1)"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0" || "$SDKMANAGER" "platforms;android-34"
+      - name: Decode keystore and inject signing config
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_STOREPASSWORD: ${{ secrets.KEYSTORE_STOREPASSWORD }}
+          KEYSTORE_KEYALIAS: ${{ secrets.KEYSTORE_KEYALIAS }}
+          KEYSTORE_KEYPASSWORD: ${{ secrets.KEYSTORE_KEYPASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$KEYSTORE_BASE64"
+          mkdir -p keystore
+          echo "$KEYSTORE_BASE64" | base64 -d > keystore/release.jks
+          cat >> netdisk-app/app/build.gradle <<'GRADLE'
+
+          android {
+              signingConfigs {
+                  release {
+                      storeFile file("$rootDir/../keystore/release.jks")
+                      storePassword System.getenv("KEYSTORE_STOREPASSWORD")
+                      keyAlias System.getenv("KEYSTORE_KEYALIAS")
+                      keyPassword System.getenv("KEYSTORE_KEYPASSWORD")
+                  }
+              }
+              buildTypes {
+                  release { signingConfig signingConfigs.release }
+              }
+          }
+          GRADLE
+      - name: Build signed release APK
+        shell: bash
+        working-directory: netdisk-app
+        env:
+          KEYSTORE_STOREPASSWORD: ${{ secrets.KEYSTORE_STOREPASSWORD }}
+          KEYSTORE_KEYALIAS: ${{ secrets.KEYSTORE_KEYALIAS }}
+          KEYSTORE_KEYPASSWORD: ${{ secrets.KEYSTORE_KEYPASSWORD }}
+        run: |
+          set -euo pipefail
+          rm -f local.properties
+          if [ -f ./gradlew ]; then chmod +x ./gradlew; GRADLE=./gradlew; else GRADLE=gradle; fi
+          "$GRADLE" assembleRelease --stacktrace
+          find app/build/outputs -name '*.apk' -exec ls -lh {} \;
+      - name: Verify signature and prepare assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="$(find netdisk-app/app/build/outputs/apk/release -name '*.apk' ! -name '*unsigned*' | head -n 1)"
+          test -n "$APK"
+          APKSIGNER="$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner -type f | sort | tail -n 1)"
+          "$APKSIGNER" verify --print-certs "$APK" | head -5
+          mkdir -p dist
+          cp "$APK" dist/huxiao-netdisk-v3.6.apk
+          cp "$APK" dist/huxiao-netdisk.apk
+          cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt && ls -lh
+      - name: Publish Release v3.6
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' '## 虎啸网盘 v3.6' '' '- 新增前台通知服务：上传/下载切后台、息屏不断开' '- 通知显示文件名、进度、速度，带取消按钮；完成/失败有通知' '- 正式签名构建' > /tmp/notes.md
+          if gh release view v3.6 > /dev/null 2>&1; then
+            gh release edit v3.6 --title "虎啸网盘 v3.6" --notes-file /tmp/notes.md --draft=false --prerelease=false
+            gh release upload v3.6 dist/* --clobber
+          else
+            gh release create v3.6 dist/* --title "虎啸网盘 v3.6" --notes-file /tmp/notes.md --latest
+          fi
+          gh release view v3.6
