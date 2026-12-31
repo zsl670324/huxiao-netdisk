@@ -2,17 +2,19 @@
 # 虎啸网盘一键安装脚本
 # 用法:
 #   bash <(curl -fsSL https://raw.githubusercontent.com/zsl670324/hy2/main/install-netdisk.sh)
-#   bash install-netdisk.sh [--port 8080] [--dir /opt/netdisk] [--password 你的密码]
+#   bash install-netdisk.sh [--port 8080] [--dir /opt/netdisk] [--username admin] [--password 你的密码]
 set -euo pipefail
 
 PORT=8080
 DIR=/opt/netdisk
 PASSWORD=""
+USERNAME="admin"
 while [ $# -gt 0 ]; do
   case "$1" in
     --port) PORT="$2"; shift 2 ;;
     --dir) DIR="$2"; shift 2 ;;
     --password) PASSWORD="$2"; shift 2 ;;
+    --username) USERNAME="$2"; shift 2 ;;
     *) echo "未知参数: $1"; exit 1 ;;
   esac
 done
@@ -37,11 +39,20 @@ php -v | head -1
 
 # 2. 下载网盘程序
 mkdir -p "$DIR/public" "$DIR/files" "$DIR/chunks"
-curl -fsSL "https://raw.githubusercontent.com/zsl670324/hy2/main/netdisk.php" \
+curl -fsSL "https://raw.githubusercontent.com/zsl670324/huxiao-netdisk/main/netdisk/index.php" \
   -o "$DIR/public/index.php"
 echo "程序已下载: $DIR/public/index.php"
 
-# 3. 设置密码（已存在则保留）
+# 3. 设置用户名（已存在则保留）
+if [ -f "$DIR/user.name" ]; then
+  echo "已存在用户名: $(cat "$DIR/user.name")，保持不变"
+else
+  printf '%s' "$USERNAME" > "$DIR/user.name"
+  chmod 600 "$DIR/user.name"
+  echo "网盘用户名: $USERNAME"
+fi
+
+# 4. 设置密码（已存在则保留）
 if [ -f "$DIR/pass.hash" ] && [ -z "$PASSWORD" ]; then
   echo "已存在密码，保持不变"
 else
@@ -53,14 +64,14 @@ else
   echo "网盘密码: $PASSWORD"
 fi
 
-# 4. 停掉旧服务并启动
+# 5. 停掉旧服务并启动
 pkill -f "php .* -S 0.0.0.0:$PORT" 2>/dev/null || true
 sleep 1
 nohup php -d upload_max_filesize=64M -d post_max_size=64M -d memory_limit=512M \
   -S "0.0.0.0:$PORT" -t "$DIR/public" > "$DIR/server.log" 2>&1 &
 sleep 2
 
-# 5. 验证
+# 6. 验证
 if curl -fsS "http://127.0.0.1:$PORT/" | grep -q "虎啸网盘"; then
   echo "安装成功: http://服务器IP:$PORT/"
   echo "安卓 App 里在 设置 → 自定义服务器 填入上面的地址即可"
