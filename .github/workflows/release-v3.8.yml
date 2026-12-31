@@ -30,9 +30,9 @@ jobs:
       - name: Build release APK
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEYSTORE_STOREPASSWORD: ${{ secrets.KEYSTORE_STOREPASSWORD }}
+          KEYSTORE_KEYALIAS: ${{ secrets.KEYSTORE_KEYALIAS }}
+          KEYSTORE_KEYPASSWORD: ${{ secrets.KEYSTORE_KEYPASSWORD }}
         run: bash build-release.sh
 
       - name: Verify APK signature
@@ -42,11 +42,11 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: huxiao-netdisk-v3.8
-          path: dist/huxiao-netdisk-v3.8.apk
+          path: dist/*
 
       - name: Publish Release v3.8
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           printf '%s\n' '## 虎啸网盘 v3.8' '' '- 新增登录页：用户名+密码登录，后台同步' '- 统一文件排列，切换不再错乱' '- 正式签名构建' > release-notes.md
-          gh release create v3.8 dist/huxiao-netdisk-v3.8.apk --title "虎啸网盘 v3.8" --notes-file release-notes.md
+          gh release create v3.8 dist/huxiao-netdisk.apk dist/huxiao-netdisk-v3.8.apk dist/SHA256SUMS.txt --title "虎啸网盘 v3.8" --notes-file release-notes.md
