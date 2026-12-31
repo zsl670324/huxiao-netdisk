@@ -1,0 +1,52 @@
+name: Release v3.8
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-34 build-tools;34.0.0'
+
+      - name: Install SDK packages
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Build release APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: bash build-release.sh
+
+      - name: Verify APK signature
+        run: "$ANDROID_HOME/build-tools/34.0.0/apksigner verify --print-certs dist/huxiao-netdisk-v3.8.apk"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: huxiao-netdisk-v3.8
+          path: dist/huxiao-netdisk-v3.8.apk
+
+      - name: Publish Release v3.8
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s\n' '## 虎啸网盘 v3.8' '' '- 新增登录页：用户名+密码登录，后台同步' '- 统一文件排列，切换不再错乱' '- 正式签名构建' > release-notes.md
+          gh release create v3.8 dist/huxiao-netdisk-v3.8.apk --title "虎啸网盘 v3.8" --notes-file release-notes.md
