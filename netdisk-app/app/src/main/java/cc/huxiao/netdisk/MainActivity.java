@@ -118,6 +118,7 @@ public class MainActivity extends Activity {
     View capCard, catScrollV, actionsRow, batchScrollV;
     ImageView[] navIcons = new ImageView[4];
     View fab;
+    FrameLayout pageRootView, loginPage;
     PrismalTabBar tabBar;
     boolean tabSyncing = false;
     TextView[] navLabelsTv = new TextView[4];
@@ -181,7 +182,7 @@ public class MainActivity extends Activity {
         if (!cookie.isEmpty()) refresh();
         else {
             String saved = prefs.getString("password", "");
-            if (!saved.isEmpty()) { autoTried = true; login(saved); }
+            if (!saved.isEmpty()) { autoTried = true; login(prefs.getString("username", "admin"), saved); }
             else showLogin();
         }
     }
@@ -278,6 +279,7 @@ public class MainActivity extends Activity {
     void buildUi() {
         // 固定页面：整体不随内容滚动，只有文件列表 RecyclerView 可滑动
         FrameLayout pageRoot = new FrameLayout(this);
+        pageRootView = pageRoot;
         pageRoot.setBackground(meshBg());
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
@@ -794,17 +796,42 @@ public class MainActivity extends Activity {
     }
 
     void showLogin() {
-        EditText pw = styledField("网盘密码", true);
-        glassDialog("登录虎啸网盘", pw, "登录", () -> login(pw.getText().toString()), null, null, false);
+        runOnUiThread(() -> {
+            if (loginPage != null) { loginPage.setVisibility(View.VISIBLE); return; }
+            loginPage = new FrameLayout(this);
+            loginPage.setBackground(meshBg());
+            loginPage.setClickable(true);
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setPadding(dp(28), dp(36), dp(28), dp(28));
+            card.setBackground(glassBg(28));
+            TextView h = tv("虎啸网盘", 30, cText(), true);
+            TextView sub = tv("登录你的私有云盘", 15, cMuted(), false);
+            sub.setPadding(0, dp(6), 0, dp(24));
+            EditText user = styledField("用户名", false);
+            user.setText(prefs.getString("username", "admin"));
+            EditText pw = styledField("密码", true);
+            Button go = btn("登录", true);
+            go.setOnClickListener(v -> login(user.getText().toString().trim(), pw.getText().toString()));
+            card.addView(h); card.addView(sub); card.addView(user); card.addView(pw);
+            LinearLayout.LayoutParams glp = lp(-1, dp(52)); glp.topMargin = dp(8);
+            card.addView(go, glp);
+            FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(-1, -2);
+            clp.gravity = Gravity.CENTER;
+            clp.leftMargin = dp(24); clp.rightMargin = dp(24);
+            loginPage.addView(card, clp);
+            if (pageRootView != null) pageRootView.addView(loginPage, new FrameLayout.LayoutParams(-1, -1));
+        });
     }
+    void hideLogin() { runOnUiThread(() -> { if (loginPage != null) loginPage.setVisibility(View.GONE); }); }
 
-    void login(String password) {
+    void login(String username, String password) {
         setStatus("登录中…");
         io.execute(() -> {
             try {
                 HttpURLConnection c = open(base(), "POST");
                 c.setInstanceFollowRedirects(false);
-                writeBody(c, "login=1&password=" + enc(password));
+                writeBody(c, "login=1&username=" + enc(username) + "&password=" + enc(password));
                 c.getResponseCode();
                 List<String> cookies = c.getHeaderFields().get("Set-Cookie");
                 if (cookies != null) for (String s : cookies)
@@ -812,10 +839,10 @@ public class MainActivity extends Activity {
                 String html = get(pageUrl());
                 if (html.contains("私有网盘，请输入密码")) {
                     prefs.edit().remove("password").apply();
-                    runOnUiThread(this::showLogin); toast("密码错误"); return;
+                    runOnUiThread(this::showLogin); toast("用户名或密码错误"); return;
                 }
-                prefs.edit().putString("cookie", cookie).putString("password", password).apply();
-                toast("登录成功");
+                prefs.edit().putString("cookie", cookie).putString("username", username).putString("password", password).apply();
+                hideLogin(); toast("登录成功");
                 refresh();
             } catch (Exception e) {
                 toast("登录失败：" + e.getMessage());
@@ -832,7 +859,7 @@ public class MainActivity extends Activity {
                 if (html.contains("私有网盘，请输入密码")) {
                     cookie = ""; prefs.edit().remove("cookie").apply();
                     String saved = prefs.getString("password", "");
-                    if (!saved.isEmpty() && !autoTried) { autoTried = true; login(saved); }
+                    if (!saved.isEmpty() && !autoTried) { autoTried = true; login(prefs.getString("username", "admin"), saved); }
                     else runOnUiThread(this::showLogin);
                     return;
                 }
@@ -1862,6 +1889,8 @@ public class MainActivity extends Activity {
         LinearLayout g3 = settingCard();
         g3.addView(settingRow("lock", "修改密码", null, null, this::showChangePassword));
         g3.addView(divider());
+        g3.addView(settingRow("user", "修改用户名", prefs.getString("username", "admin"), null, this::showChangeUsername));
+        g3.addView(divider());
         g3.addView(settingRow("shield", "清除本地登录状态", null, null, () ->
             glassDialog("清除本地登录状态",
                 tv("将清除保存的密码和会话，下次需要重新输入密码。", 15, cMuted(), false),
@@ -1956,6 +1985,25 @@ public class MainActivity extends Activity {
         row.addView(tv("›", 20, cMuted(), false));
         row.setOnClickListener(v -> action.run());
         return row;
+    }
+
+    void showChangeUsername() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        EditText cur = styledField("当前密码", true);
+        EditText nu = styledField("新用户名（3-32位）", false);
+        box.addView(cur); box.addView(nu);
+        glassDialog("修改用户名", box, "确认修改", () -> io.execute(() -> {
+            try {
+                String body = "chguser=1&cur=" + enc(cur.getText().toString())
+                    + "&newuser=" + enc(nu.getText().toString().trim());
+                String html = postForm(base(), body);
+                if (html.contains("用户名已修改")) {
+                    prefs.edit().putString("username", nu.getText().toString().trim()).apply();
+                    toast("用户名已修改"); runOnUiThread(this::buildSettings);
+                } else toast("修改失败，请检查输入");
+            } catch (Exception e) { toast("修改失败：" + e.getMessage()); }
+        }), "取消", null, true);
     }
 
     void showChangePassword() {
