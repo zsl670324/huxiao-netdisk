@@ -1,0 +1,50 @@
+name: Release v3.7
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install SDK packages
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Build release APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: bash build-release.sh
+
+      - name: Verify APK signature
+        run: "$ANDROID_HOME/build-tools/34.0.0/apksigner verify --print-certs dist/huxiao-netdisk-v3.7.apk"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: huxiao-netdisk-v3.7
+          path: dist/huxiao-netdisk-v3.7.apk
+
+      - name: Publish Release v3.7
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s\n' '## 虎啸网盘 v3.7' '' '- 统一文件排列：全部页列表、图片页三列网格，切换不再错乱' '- 移除显示方式切换，精简设置' '- 正式签名构建' > release-notes.md
+          gh release create v3.7 dist/huxiao-netdisk-v3.7.apk --title "虎啸网盘 v3.7" --notes-file release-notes.md
