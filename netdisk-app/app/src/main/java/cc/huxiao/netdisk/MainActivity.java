@@ -146,7 +146,7 @@ public class MainActivity extends Activity {
             requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 7);
         }
         sortMode = prefs.getInt("sortMode", 0);
-        displayMode = prefs.getInt("displayMode", 0);
+        displayMode = 0; // 统一列表显示，图片页三列网格
         int theme = prefs.getInt("themeMode", 0);
         boolean sysDark = (getResources().getConfiguration().uiMode
             & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
@@ -968,7 +968,7 @@ public class MainActivity extends Activity {
         if (fileAdapter != null) fileAdapter.notifyDataSetChanged();
     }
 
-    int gridSpan() { return pageMode == 1 ? 3 : (displayMode == 1 ? 2 : 1); }
+    int gridSpan() { return pageMode == 1 ? 3 : 1; }
 
     void applyListLayoutManager() {
         if (listView == null) return;
@@ -984,7 +984,7 @@ public class MainActivity extends Activity {
                 });
                 listView.setLayoutManager(gm);
             }
-        } else if (!(cur instanceof LinearLayoutManager)) {
+        } else if (cur instanceof GridLayoutManager || !(cur instanceof LinearLayoutManager)) {
             listView.setLayoutManager(new LinearLayoutManager(this));
         }
     }
@@ -1007,7 +1007,7 @@ public class MainActivity extends Activity {
     // ---- RecyclerView Adapter / ViewHolder ----
     class FileAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         static final int T_HEADER = 0, T_CARD = 1, T_COMPACT = 2;
-        boolean compact() { return pageMode == 1 || displayMode != 0; }
+        boolean compact() { return pageMode == 1; }
         @Override public int getItemCount() { return listRows.size(); }
         @Override public int getItemViewType(int pos) {
             if (listRows.get(pos) instanceof String) return T_HEADER;
@@ -1815,7 +1815,6 @@ public class MainActivity extends Activity {
 
         String[] sortLabels = {"时间：最新优先", "时间：最早优先", "名称：升序",
             "名称：降序", "大小：从大到小", "大小：从小到大"};
-        String[] displayLabels = {"列表模式", "网格模式", "紧凑模式"};
         String[] themeLabels = {"跟随系统", "浅色模式", "深色模式"};
 
         addSettingGroup("显示与外观");
@@ -1825,13 +1824,6 @@ public class MainActivity extends Activity {
             prefs.edit().putInt("sortMode", sortMode).apply();
             buildSettings(); render(lastItems, lastUsed);
             toast(sortLabels[sortMode]);
-        }));
-        g1.addView(divider());
-        g1.addView(settingRow("grid", "显示方式", displayLabels[displayMode], null, () -> {
-            displayMode = (displayMode + 1) % 3;
-            prefs.edit().putInt("displayMode", displayMode).apply();
-            buildSettings(); render(lastItems, lastUsed);
-            toast(displayLabels[displayMode]);
         }));
         g1.addView(divider());
         g1.addView(settingRow("theme", "主题", themeLabels[prefs.getInt("themeMode", 0)], null, () -> {
