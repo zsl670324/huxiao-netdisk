@@ -162,23 +162,47 @@ public class UpdateManager {
                 }
                 String notes = res.release.notes.isEmpty() ? "（无更新说明）" : res.release.notes;
                 if (notes.length() > 800) notes = notes.substring(0, 800) + "…";
-                new AlertDialog.Builder(a)
-                    .setTitle("发现新版 v" + res.release.version + "（当前 v" + cur + "）")
-                    .setMessage(notes)
-                    .setPositiveButton("下载更新", (d, w) -> download(a, res.release))
-                    .setNegativeButton("以后再说", null)
-                    .show();
+                if (a instanceof MainActivity) {
+                    MainActivity ma = (MainActivity) a;
+                    android.widget.ScrollView sv = new android.widget.ScrollView(a);
+                    sv.addView(ma.tv(notes, 15, ma.cMuted(), false));
+                    ma.glassDialog("发现新版 v" + res.release.version + "（当前 v" + cur + "）",
+                        sv, "下载更新", () -> download(a, res.release),
+                        "以后再说", null, true);
+                } else {
+                    new AlertDialog.Builder(a)
+                        .setTitle("发现新版 v" + res.release.version + "（当前 v" + cur + "）")
+                        .setMessage(notes)
+                        .setPositiveButton("下载更新", (d, w) -> download(a, res.release))
+                        .setNegativeButton("以后再说", null)
+                        .show();
+                }
             });
         }).start();
     }
 
     static void download(Activity a, Release r) {
-        ProgressDialog pd = new ProgressDialog(a);
-        pd.setTitle("下载更新 v" + r.version);
-        pd.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
-        pd.setMax(100);
-        pd.setCancelable(false);
-        pd.show();
+        final android.widget.ProgressBar bar =
+            new android.widget.ProgressBar(a, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100);
+        final android.app.Dialog pd;
+        if (a instanceof MainActivity) {
+            MainActivity ma = (MainActivity) a;
+            android.widget.LinearLayout box = new android.widget.LinearLayout(a);
+            box.setOrientation(android.widget.LinearLayout.VERTICAL);
+            box.addView(bar, new android.widget.LinearLayout.LayoutParams(-1, ma.dp(10)));
+            final android.widget.TextView pct = ma.tv("0%", 14, ma.cMuted(), false);
+            pct.setPadding(0, ma.dp(10), 0, 0);
+            box.addView(pct);
+            bar.setTag(pct);
+            pd = ma.glassDialog("下载更新 v" + r.version, box, null, null, null, null, false);
+        } else {
+            ProgressDialog p = new ProgressDialog(a);
+            p.setTitle("下载更新 v" + r.version);
+            p.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
+            p.setMax(100); p.setCancelable(false); p.show();
+            pd = p;
+        }
         new Thread(() -> {
             File out = new File(a.getCacheDir(), "update.apk");
             Exception last = null;
@@ -198,7 +222,12 @@ public class UpdateManager {
                             fos.write(buf, 0, n); done += n;
                             if (total > 0) {
                                 int pct = (int) (done * 100 / total);
-                                a.runOnUiThread(() -> pd.setProgress(pct));
+                                a.runOnUiThread(() -> {
+                                    bar.setProgress(pct);
+                                    Object tag = bar.getTag();
+                                    if (tag instanceof android.widget.TextView)
+                                        ((android.widget.TextView) tag).setText(pct + "%");
+                                });
                             }
                         }
                     }
