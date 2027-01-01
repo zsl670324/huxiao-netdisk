@@ -293,8 +293,15 @@ public class MainActivity extends Activity {
         root.setPadding(dp(16), dp(28), dp(16), dp(4));
         page.addView(root, new LinearLayout.LayoutParams(-1, -2));
 
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
         title = tv("虎啸网盘", 30, cText(), true);
-        root.addView(title);
+        titleRow.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        Button updateBtn = btn("检查更新 v" + UpdateManager.currentVersion(this), false);
+        updateBtn.setOnClickListener(v -> UpdateManager.check(this, false));
+        titleRow.addView(updateBtn);
+        root.addView(titleRow);
         subtitle = tv("Altare · 私有云盘", 14, cMuted(), false);
         subtitle.setPadding(0, dp(4), 0, dp(14));
         root.addView(subtitle);
@@ -1928,11 +1935,6 @@ public class MainActivity extends Activity {
         logoutCard.setBackground(glassBg(24));
         settingsBox.addView(logoutCard, loLp);
 
-        addSettingGroup("关于");
-        LinearLayout g4 = settingCard();
-        g4.addView(settingRow("gear", "检查更新", "当前 v" + UpdateManager.currentVersion(this), null,
-            () -> UpdateManager.check(this, false)));
-        settingsBox.addView(g4);
 
         TextView footer = tv("虎啸网盘 v" + UpdateManager.currentVersion(this), 12, cMuted(), false);
         footer.setGravity(Gravity.CENTER);
