@@ -71,9 +71,10 @@ public class UpdateManager {
 
     static String strip(String s) {
         if (s == null) return "";
-        s = s.replaceAll("(?s)<[^>]+>", "\n");
         s = s.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
              .replace("&quot;", "\"").replace("&#39;", "'");
+        s = s.replaceAll("(?i)<li[^>]*>", "\n• ");
+        s = s.replaceAll("(?s)<[^>]+>", "\n");
         s = s.replaceAll("(?m)^#{1,6}\\s*", "").replace("**", "").replace("`", "");
         s = s.replaceAll("\\n{3,}", "\n\n").trim();
         return s;

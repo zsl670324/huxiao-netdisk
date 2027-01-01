@@ -1726,6 +1726,13 @@ public class MainActivity extends Activity {
                         c.drawLine(9*u,10*u,9*u,10.1f*u,p); c.drawLine(15*u,10*u,15*u,10.1f*u,p);
                         path.moveTo(9*u,15*u); path.quadTo(12*u,17.5f*u,15*u,15*u); c.drawPath(path,p);
                         break;
+                    case "user":
+                        c.drawCircle(12*u,8*u,4*u,p);
+                        path.moveTo(4.5f*u,20*u);
+                        path.cubicTo(6*u,15.5f*u,9*u,14*u,12*u,14*u);
+                        path.cubicTo(15*u,14*u,18*u,15.5f*u,19.5f*u,20*u);
+                        c.drawPath(path,p);
+                        break;
                     case "gear": {
                         p.setStyle(android.graphics.Paint.Style.FILL);
                         for (int i = 0; i < 8; i++) {
@@ -1923,11 +1930,11 @@ public class MainActivity extends Activity {
 
         addSettingGroup("关于");
         LinearLayout g4 = settingCard();
-        g4.addView(settingRow("gear", "检查更新", "v3.6", null,
+        g4.addView(settingRow("gear", "检查更新", "当前 v" + UpdateManager.currentVersion(this), null,
             () -> UpdateManager.check(this, false)));
         settingsBox.addView(g4);
 
-        TextView footer = tv("虎啸网盘 v3.6", 12, cMuted(), false);
+        TextView footer = tv("虎啸网盘 v" + UpdateManager.currentVersion(this), 12, cMuted(), false);
         footer.setGravity(Gravity.CENTER);
         footer.setPadding(0, dp(20), 0, dp(40));
         settingsBox.addView(footer);
