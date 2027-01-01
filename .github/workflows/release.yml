@@ -1,0 +1,31 @@
+name: Release
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-34 build-tools;34.0.0'
+      - name: Build release APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_STOREPASSWORD: ${{ secrets.KEYSTORE_STOREPASSWORD }}
+          KEYSTORE_KEYALIAS: ${{ secrets.KEYSTORE_KEYALIAS }}
+          KEYSTORE_KEYPASSWORD: ${{ secrets.KEYSTORE_KEYPASSWORD }}
+        run: bash build-release.sh
+      - name: Publish Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER="$(grep -oE 'versionName "[^"]+"' netdisk-app/app/build.gradle | head -1 | cut -d'"' -f2)"
+          printf '%s\n' "## 虎啸网盘 v$VER" '' '- 修复修改用户名图标' '- 检查更新移到首页右上角，版本号动态显示' '- 更新弹窗适配主题，更新说明去HTML' > release-notes.md
+          gh release create "v$VER" dist/huxiao-netdisk.apk "dist/huxiao-netdisk-v$VER.apk" dist/SHA256SUMS.txt --title "虎啸网盘 v$VER" --notes-file release-notes.md || gh release upload "v$VER" dist/huxiao-netdisk.apk "dist/huxiao-netdisk-v$VER.apk" dist/SHA256SUMS.txt --clobber
