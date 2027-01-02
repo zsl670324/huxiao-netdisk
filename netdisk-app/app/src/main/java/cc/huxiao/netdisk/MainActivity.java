@@ -909,7 +909,7 @@ public class MainActivity extends Activity {
                 }
                 List<Item> items = parseFileList(html);
                 String used = "";
-                Matcher um = Pattern.compile("已用 ([^/·]+)").matcher(html); Matcher dm = Pattern.compile("data-disk-total=\"(\d+)\" data-disk-free=\"(\d+)\")".matcher(html); if (dm.find()) { TOTAL_BYTES=Long.parseLong(dm.group(1)); FREE_BYTES=Long.parseLong(dm.group(2)); } else { Matcher tm = Pattern.compile("硬盘\\s*([0-9.]+\\s*[KMGT]?B).*?可用\\s*([0-9.]+\\s*[KMGT]?B)").matcher(html); if (tm.find()) { TOTAL_BYTES = parseSize(tm.group(1).trim()); FREE_BYTES = parseSize(tm.group(2).trim()); } }
+                Matcher um = Pattern.compile("已用 ([^/·]+)").matcher(html); Matcher dm = Pattern.compile("data-disk-total=\"(\\d+)\" data-disk-free=\"(\\d+)\"").matcher(html); if (dm.find()) { TOTAL_BYTES=Long.parseLong(dm.group(1)); FREE_BYTES=Long.parseLong(dm.group(2)); } else { Matcher tm = Pattern.compile("硬盘\\s*([0-9.]+\\s*[KMGT]?B).*?可用\\s*([0-9.]+\\s*[KMGT]?B)").matcher(html); if (tm.find()) { TOTAL_BYTES = parseSize(tm.group(1).trim()); FREE_BYTES = parseSize(tm.group(2).trim()); } }
                 if (um.find()) used = um.group(1).trim();
                 String usedF = used;
                 runOnUiThread(() -> render(items, usedF));
