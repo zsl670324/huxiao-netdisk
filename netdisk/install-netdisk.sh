@@ -38,7 +38,7 @@ fi
 php -v | head -1
 
 # 2. 下载网盘程序
-mkdir -p "$DIR/public" "$DIR/files" "$DIR/chunks"
+mkdir -p "$DIR/public" "$DIR/files" "$DIR/chunks" "$DIR/tempfiles"
 curl -fsSL "https://raw.githubusercontent.com/zsl670324/huxiao-netdisk/main/netdisk/index.php" \
   -o "$DIR/public/index.php"
 echo "程序已下载: $DIR/public/index.php"
@@ -67,7 +67,7 @@ fi
 # 5. 停掉旧服务并启动
 pkill -f "php .* -S 0.0.0.0:$PORT" 2>/dev/null || true
 sleep 1
-nohup php -d upload_max_filesize=64M -d post_max_size=64M -d memory_limit=512M \
+nohup php -d upload_max_filesize=200M -d post_max_size=201M -d memory_limit=512M \
   -S "0.0.0.0:$PORT" -t "$DIR/public" > "$DIR/server.log" 2>&1 &
 sleep 2
 

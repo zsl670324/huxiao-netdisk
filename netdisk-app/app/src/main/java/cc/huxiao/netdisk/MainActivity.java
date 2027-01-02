@@ -74,7 +74,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class MainActivity extends Activity {
-    static final String DEFAULT_BASE = "https://huxiao-speedtest.go.altare.global/";
+    static final String DEFAULT_BASE = "";
     // 网盘管理页路径：服务端根路径现为「临时上传」页，网盘本体（密码页/文件列表）在 ?admin=1。
     // 页面 HTML（登录检测、文件列表解析）必须请求管理页；下载/分享/分块等功能接口仍走根入口。
     String pageUrl() {
@@ -82,9 +82,12 @@ public class MainActivity extends Activity {
         return b.contains("?") ? b : b + "?admin=1";
     }
     String base() {
-        String b = prefs.getString("serverUrl", DEFAULT_BASE);
+        String b = prefs.getString("serverUrl", DEFAULT_BASE).trim();
+        if (b.isEmpty()) return "";
         return b.endsWith("/") ? b : b + "/";
     }
+    boolean hasServer() { return !base().isEmpty(); }
+    String serverLabel() { return hasServer() ? "后台：" + base() : "请先填写后台网址"; }
     static final int CHUNK = 5 * 1024 * 1024;
     static final long TOTAL_BYTES = 15L * 1024 * 1024 * 1024;
     final ExecutorService io = Executors.newSingleThreadExecutor();
@@ -804,7 +807,7 @@ public class MainActivity extends Activity {
 
     void showServerUrlDialog(Runnable after) {
         EditText field = styledField("https://your-server.example/", false);
-        field.setText(base());
+        field.setText(base()); // 默认空，提示填写
         field.setSelection(field.getText().length());
         field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         glassDialog("修改后台网址", field, "保存", () -> {
@@ -818,10 +821,10 @@ public class MainActivity extends Activity {
             cookie = ""; autoTried = false;
             toast("后台网址已保存");
             if (after != null) after.run();
-        }, "恢复默认", () -> {
+        }, "清空", () -> {
             prefs.edit().remove("serverUrl").remove("cookie").apply();
             cookie = ""; autoTried = false;
-            toast("已恢复默认后台");
+            toast("后台网址已清空");
             if (after != null) after.run();
         }, true);
     }
@@ -847,12 +850,12 @@ public class MainActivity extends Activity {
             card.addView(h); card.addView(sub); card.addView(user); card.addView(pw);
             LinearLayout.LayoutParams glp = lp(-1, dp(52)); glp.topMargin = dp(8);
             card.addView(go, glp);
-            TextView server = tv("后台：" + base(), 13, cMuted(), false);
+            TextView server = tv(serverLabel(), 13, cMuted(), false);
             server.setGravity(Gravity.CENTER);
             server.setPadding(0, dp(16), 0, dp(4));
             card.addView(server);
-            Button editServer = btn("修改后台网址", false);
-            editServer.setOnClickListener(v -> showServerUrlDialog(() -> server.setText("后台：" + base())));
+            Button editServer = btn(hasServer() ? "修改后台网址" : "填写后台网址", false);
+            editServer.setOnClickListener(v -> showServerUrlDialog(() -> { server.setText(serverLabel()); editServer.setText(hasServer() ? "修改后台网址" : "填写后台网址"); }));
             LinearLayout.LayoutParams elp = lp(-1, dp(48)); elp.topMargin = dp(4);
             card.addView(editServer, elp);
             FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(-1, -2);
@@ -865,6 +868,7 @@ public class MainActivity extends Activity {
     void hideLogin() { runOnUiThread(() -> { if (loginPage != null) loginPage.setVisibility(View.GONE); }); }
 
     void login(String username, String password) {
+        if (!hasServer()) { toast("请先填写后台网址"); showServerUrlDialog(null); return; }
         setStatus("登录中…");
         io.execute(() -> {
             try {
@@ -891,6 +895,7 @@ public class MainActivity extends Activity {
     }
 
     void refresh() {
+        if (!hasServer()) { setStatus("请先填写后台网址"); showLogin(); return; }
         setStatus("加载中…");
         io.execute(() -> {
             try {
@@ -1908,7 +1913,7 @@ public class MainActivity extends Activity {
 
         addSettingGroup("服务器");
         LinearLayout g2 = settingCard();
-        g2.addView(settingRow("server", "自定义服务器", null, base(),
+        g2.addView(settingRow("server", "自定义服务器", null, hasServer() ? base() : "未填写",
             () -> showServerUrlDialog(() -> { buildSettings(); startSession(); })));
         settingsBox.addView(g2);
 
