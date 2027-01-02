@@ -305,7 +305,7 @@ public class MainActivity extends Activity {
         updateBtn.setOnClickListener(v -> UpdateManager.check(this, false));
         titleRow.addView(updateBtn);
         root.addView(titleRow);
-        subtitle = tv("Altare · 私有云盘", 14, cMuted(), false);
+        subtitle = tv("私有云盘", 14, cMuted(), false);
         subtitle.setPadding(0, dp(4), 0, dp(14));
         root.addView(subtitle);
 
@@ -1006,7 +1006,7 @@ public class MainActivity extends Activity {
         if (tabBar != null) tabBar.postDelayed(() -> {
             try { tabBar.updateBackground(); } catch (Throwable ignored) {}
         }, 250);
-        subtitle.setText("Altare 波特兰 · 私有云盘");
+        subtitle.setText("私有云盘");
         List<Item> items = new ArrayList<>();
         for (Item it : itemsIn) {
             if (pageMode == 1 && !isImage(it.name)) continue;
@@ -1873,7 +1873,7 @@ public class MainActivity extends Activity {
         pTexts.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams ptLp = lp(-2, -2); ptLp.leftMargin = dp(14);
         pTexts.addView(tv("虎啸用户", 17, cText(), true));
-        pTexts.addView(tv("Altare 波特兰 · 私有云盘", 13, cMuted(), false));
+        pTexts.addView(tv("私有云盘", 13, cMuted(), false));
         topRow.addView(pTexts, ptLp);
         account.addView(topRow);
         long usedBytes = parseSize(lastUsed);
