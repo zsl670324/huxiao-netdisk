@@ -802,6 +802,30 @@ public class MainActivity extends Activity {
         return e;
     }
 
+    void showServerUrlDialog(Runnable after) {
+        EditText field = styledField("https://your-server.example/", false);
+        field.setText(base());
+        field.setSelection(field.getText().length());
+        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        glassDialog("修改后台网址", field, "保存", () -> {
+            String url = field.getText().toString().trim();
+            if (!url.startsWith("http://") && !url.startsWith("https://")) url = "https://" + url;
+            try {
+                URL u = new URL(url);
+                if (u.getHost() == null || u.getHost().isEmpty()) throw new Exception("empty host");
+            } catch (Exception e) { toast("后台网址不正确"); return; }
+            prefs.edit().putString("serverUrl", url).remove("cookie").apply();
+            cookie = ""; autoTried = false;
+            toast("后台网址已保存");
+            if (after != null) after.run();
+        }, "恢复默认", () -> {
+            prefs.edit().remove("serverUrl").remove("cookie").apply();
+            cookie = ""; autoTried = false;
+            toast("已恢复默认后台");
+            if (after != null) after.run();
+        }, true);
+    }
+
     void showLogin() {
         runOnUiThread(() -> {
             if (loginPage != null) { loginPage.setVisibility(View.VISIBLE); return; }
@@ -823,6 +847,14 @@ public class MainActivity extends Activity {
             card.addView(h); card.addView(sub); card.addView(user); card.addView(pw);
             LinearLayout.LayoutParams glp = lp(-1, dp(52)); glp.topMargin = dp(8);
             card.addView(go, glp);
+            TextView server = tv("后台：" + base(), 13, cMuted(), false);
+            server.setGravity(Gravity.CENTER);
+            server.setPadding(0, dp(16), 0, dp(4));
+            card.addView(server);
+            Button editServer = btn("修改后台网址", false);
+            editServer.setOnClickListener(v -> showServerUrlDialog(() -> server.setText("后台：" + base())));
+            LinearLayout.LayoutParams elp = lp(-1, dp(48)); elp.topMargin = dp(4);
+            card.addView(editServer, elp);
             FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(-1, -2);
             clp.gravity = Gravity.CENTER;
             clp.leftMargin = dp(24); clp.rightMargin = dp(24);
@@ -1876,27 +1908,8 @@ public class MainActivity extends Activity {
 
         addSettingGroup("服务器");
         LinearLayout g2 = settingCard();
-        g2.addView(settingRow("server", "自定义服务器", null, base(), () -> {
-            EditText field = styledField("https://your-server.example/", false);
-            field.setText(base());
-            glassDialog("自定义服务器", field, "保存", () -> {
-                String url = field.getText().toString().trim();
-                if (!url.startsWith("http://") && !url.startsWith("https://")) {
-                    toast("地址需以 http:// 或 https:// 开头"); return;
-                }
-                prefs.edit().putString("serverUrl", url).remove("cookie").apply();
-                cookie = ""; autoTried = false;
-                toast("服务器已切换");
-                buildSettings();
-                startSession();
-            }, "恢复默认", () -> {
-                prefs.edit().remove("serverUrl").remove("cookie").apply();
-                cookie = ""; autoTried = false;
-                toast("已恢复默认服务器");
-                buildSettings();
-                startSession();
-            }, true);
-        }));
+        g2.addView(settingRow("server", "自定义服务器", null, base(),
+            () -> showServerUrlDialog(() -> { buildSettings(); startSession(); })));
         settingsBox.addView(g2);
 
         addSettingGroup("账号与安全");
