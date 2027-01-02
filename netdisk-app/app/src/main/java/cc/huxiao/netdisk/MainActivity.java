@@ -89,7 +89,7 @@ public class MainActivity extends Activity {
     boolean hasServer() { return !base().isEmpty(); }
     String serverLabel() { return hasServer() ? "后台：" + base() : "请先填写后台网址"; }
     static final int CHUNK = 5 * 1024 * 1024;
-    static final long TOTAL_BYTES = 15L * 1024 * 1024 * 1024;
+    static long TOTAL_BYTES = 0; static long FREE_BYTES = 0;
     final ExecutorService io = Executors.newSingleThreadExecutor();
     SharedPreferences prefs;
     String cookie = "";
@@ -909,7 +909,7 @@ public class MainActivity extends Activity {
                 }
                 List<Item> items = parseFileList(html);
                 String used = "";
-                Matcher um = Pattern.compile("已用 ([^·]+)·").matcher(html);
+                Matcher um = Pattern.compile("已用 ([^/·]+)").matcher(html); Matcher tm = Pattern.compile("硬盘 ([^·]+)· 可用 ([^·]+)·").matcher(html); if (tm.find()) { TOTAL_BYTES = parseSize(tm.group(1).trim()); FREE_BYTES = parseSize(tm.group(2).trim()); }
                 if (um.find()) used = um.group(1).trim();
                 String usedF = used;
                 runOnUiThread(() -> render(items, usedF));
@@ -999,8 +999,8 @@ public class MainActivity extends Activity {
         lastItems = itemsIn; lastUsed = used;
         long usedBytes = parseSize(used);
         int pct = TOTAL_BYTES > 0 ? (int) Math.min(100, usedBytes * 100 / TOTAL_BYTES) : 0;
-        capacityText.setText("已用 " + used + " / 15 GB\n剩余 "
-            + human(Math.max(0, TOTAL_BYTES - usedBytes)) + " · 文件总数 " + itemsIn.size() + " 个");
+        capacityText.setText("已用 " + used + " / " + human(TOTAL_BYTES) + "\n可用 "
+            + human(FREE_BYTES) + " · 文件总数 " + itemsIn.size() + " 个");
         capacityBar.setProgress(pct);
         ringView.invalidate();
         if (tabBar != null) tabBar.postDelayed(() -> {
@@ -1877,14 +1877,14 @@ public class MainActivity extends Activity {
         topRow.addView(pTexts, ptLp);
         account.addView(topRow);
         long usedBytes = parseSize(lastUsed);
-        int pct = (int) Math.min(100, usedBytes * 100 / TOTAL_BYTES);
+        int pct = TOTAL_BYTES>0 ? (int) Math.min(100, usedBytes * 100 / TOTAL_BYTES) : 0;
         ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         bar.setMax(100); bar.setProgress(pct);
         LinearLayout.LayoutParams barLp = lp(-1, dp(8)); barLp.topMargin = dp(16);
         account.addView(bar, barLp);
         TextView capInfo = tv(lastUsed.isEmpty()
             ? "存储空间加载中…"
-            : "已用 " + lastUsed + " / 15 GB · " + lastItems.size() + " 个文件", 13, cMuted(), false);
+            : "已用 " + lastUsed + " / " + human(TOTAL_BYTES) + " · 可用 " + human(FREE_BYTES) + " · " + lastItems.size() + " 个文件", 13, cMuted(), false);
         capInfo.setPadding(0, dp(8), 0, 0);
         account.addView(capInfo);
         LinearLayout.LayoutParams accLp = lp(-1, -2); accLp.topMargin = dp(16);
